@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Callslot</title>
+  <link data-trunk rel="css" href="assets/app.css" />
+</head>
+<body>
+  <script>
+    (function () {
+      var ctx = null;
+      function ac() {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        if (!ctx) ctx = new AC();
+        if (ctx.state === "suspended") ctx.resume();
+        return ctx;
+      }
+      function tone(freq, start, dur, gain) {
+        var c = ac();
+        if (!c) return;
+        var o = c.createOscillator();
+        var g = c.createGain();
+        o.type = "sine";
+        o.frequency.value = freq;
+        var t0 = c.currentTime + start;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(Math.max(gain, 0.0002), t0 + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        o.connect(g);
+        g.connect(c.destination);
+        o.start(t0);
+        o.stop(t0 + dur + 0.03);
+      }
+      window.callslotBeep = function (kind) {
+        if (kind === "key") tone(880, 0, 0.045, 0.04);
+        else if (kind === "ptt") { tone(1240, 0, 0.055, 0.05); tone(1640, 0.08, 0.06, 0.05); }
+        else if (kind === "end") tone(620, 0, 0.09, 0.045);
+        else if (kind === "alert") { tone(980, 0, 0.07, 0.05); tone(1310, 0.1, 0.09, 0.05); }
+      };
+      window.callslotMic = async function () {
+        try {
+          var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          var ok = stream.getAudioTracks().length > 0;
+          stream.getTracks().forEach(function (t) { t.stop(); });
+          return ok;
+        } catch (e) {
+          return false;
+        }
+      };
+      var wakeSentinel = null;
+      window.callslotWake = function (on) {
+        if (on && navigator.wakeLock) {
+          navigator.wakeLock.request("screen").then(function (s) { wakeSentinel = s; }).catch(function () {});
+        } else if (wakeSentinel) {
+          wakeSentinel.release();
+          wakeSentinel = null;
+        }
+      };
+      window.callslotNotify = function (title, body) {
+        if (!("Notification" in window)) return;
+        var show = function () {
+          if (Notification.permission === "granted") new Notification(title, { body: body });
+        };
+        if (Notification.permission === "default") {
+          Notification.requestPermission().then(show);
+        } else {
+          show();
+        }
+      };
+      window.callslotVibrate = function (ms) {
+        if (navigator.vibrate) navigator.vibrate(ms);
+      };
+      window.callslotFocus = function () { window.focus(); };
+      window.callslotDownload = function (name, text) {
+        var blob = new Blob([text], { type: "application/json" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+      window.callslotCopy = function (text) {
+        if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {});
+      };
+      window.callslotFetch = async function (url) {
+        try {
+          var response = await fetch(url);
+          if (!response.ok) return "ERR:HTTP " + response.status;
+          return await response.text();
+        } catch (e) {
+          return "ERR:" + (e && e.message ? e.message : "fetch");
+        }
+      };
+      window.callslotReadFile = async function (file) {
+        try { return await file.text(); }
+        catch (e) { return "ERR:" + (e && e.message ? e.message : "read"); }
+      };
+    })();
+  </script>
+  <script>
+    (function () {
+      var air = {
+        ws: null,
+        generation: 0,
+        settle: null,
+        ptt: false,
+        rxDb: 0,
+        txDb: 0,
+        muted: false,
+        mic: null,
+        micSource: null,
+        micNode: null,
+        micGain: null,
+        pending: [],
+        frac: 0,
+        play: [],
+        playFrac: 0,
+        playNode: null,
+        playGain: null
+      };
+      function emit(msg) {
+        window.dispatchEvent(new CustomEvent("callslot-air", { detail: JSON.stringify(msg) }));
+      }
+      function ac() {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        if (!window.__callslotAudio) window.__callslotAudio = new AC();
+        if (window.__callslotAudio.state === "suspended") window.__callslotAudio.resume();
+        return window.__callslotAudio;
+      }
+      function db(value) {
+        return Math.pow(10, (Number(value) || 0) / 20);
+      }
+      function startPlayback() {
+        if (air.playNode) return;
+        var c = ac();
+        if (!c) return;
+        var node = c.createScriptProcessor(2048, 1, 1);
+        var mute = c.createGain();
+        mute.gain.value = 0;
+        node.onaudioprocess = function (e) {
+          var output = e.outputBuffer.getChannelData(0);
+          var step = 8000 / c.sampleRate;
+          var gain = air.muted ? 0 : db(air.rxDb);
+          var pos = air.playFrac;
+          for (var i = 0; i < output.length; i++) {
+            var i0 = Math.floor(pos);
+            if (i0 + 1 >= air.play.length) {
+              output[i] = 0;
+              continue;
+            }
+            var frac = pos - i0;
+            output[i] = (air.play[i0] * (1 - frac) + air.play[i0 + 1] * frac) * gain;
+            pos += step;
+          }
+          var drop = Math.floor(pos);
+          if (drop > 0) {
+            air.play.splice(0, Math.min(drop, air.play.length));
+            pos -= drop;
+          }
+          if (air.play.length > 8000) air.play.splice(0, air.play.length - 1600);
+          air.playFrac = pos < 0 ? 0 : pos;
+        };
+        node.connect(mute);
+        mute.connect(c.destination);
+        air.playNode = node;
+        air.playGain = mute;
+      }
+      function enqueue(buffer) {
+        var view = new DataView(buffer);
+        for (var i = 0; i + 1 < buffer.byteLength; i += 2) {
+          air.play.push(view.getInt16(i, true) / 32768);
+        }
+      }
+      function stopMic() {
+        if (air.mic) {
+          air.mic.getTracks().forEach(function (track) { track.stop(); });
+          air.mic = null;
+        }
+        if (air.micNode) { air.micNode.disconnect(); air.micNode = null; }
+        if (air.micSource) { air.micSource.disconnect(); air.micSource = null; }
+        if (air.micGain) { air.micGain.disconnect(); air.micGain = null; }
+        air.pending = [];
+        air.frac = 0;
+      }
+      function startMic() {
+        var c = ac();
+        if (!c || air.mic) return;
+        navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
+        }).then(function (stream) {
+          if (!air.ptt) {
+            stream.getTracks().forEach(function (track) { track.stop(); });
+            return;
+          }
+          air.mic = stream;
+          air.micSource = c.createMediaStreamSource(stream);
+          air.micNode = c.createScriptProcessor(1024, 1, 1);
+          air.micGain = c.createGain();
+          air.micGain.gain.value = 0;
+          air.micNode.onaudioprocess = function (e) {
+            if (!air.ptt || !air.ws || air.ws.readyState !== 1) return;
+            var input = e.inputBuffer.getChannelData(0);
+            var step = c.sampleRate / 8000;
+            var gain = db(air.txDb);
+            var pos = air.frac || 0;
+            while (pos < input.length) {
+              var i0 = Math.floor(pos);
+              var i1 = Math.min(i0 + 1, input.length - 1);
+              var frac = pos - i0;
+              var sample = (input[i0] * (1 - frac) + input[i1] * frac) * gain;
+              if (sample > 1) sample = 1;
+              if (sample < -1) sample = -1;
+              air.pending.push(sample < 0 ? (sample * 32768) | 0 : (sample * 32767) | 0);
+              pos += step;
+            }
+            air.frac = pos - input.length;
+            while (air.pending.length >= 160) {
+              var frame = air.pending.splice(0, 160);
+              var buf = new ArrayBuffer(320);
+              var view = new DataView(buf);
+              for (var i = 0; i < 160; i++) view.setInt16(i * 2, frame[i], true);
+              try { air.ws.send(buf); } catch (err) {}
+            }
+          };
+          air.micSource.connect(air.micNode);
+          air.micNode.connect(air.micGain);
+          air.micGain.connect(c.destination);
+        }).catch(function () {
+          emit({ op: "mic", ok: false });
+        });
+      }
+      function bridgeUrl() {
+        var host = location.hostname;
+        if (host === "localhost" || host === "127.0.0.1" || host === "[::1]") {
+          return "ws://127.0.0.1:8770";
+        }
+        var proto = location.protocol === "https:" ? "wss://" : "ws://";
+        var path = location.pathname || "/";
+        if (!path.endsWith("/")) path = path.replace(/[^/]*$/, "");
+        if (!path.endsWith("/")) path += "/";
+        return proto + location.host + path + "air";
+      }
+      window.callslotAirOpen = function (json) {
+        var mine = ++air.generation;
+        if (air.settle) {
+          var previous = air.settle;
+          air.settle = null;
+          previous("replaced");
+        }
+        if (air.ws) {
+          air.ws.onclose = null;
+          air.ws.onmessage = null;
+          try { air.ws.close(); } catch (e) {}
+          air.ws = null;
+        }
+        stopMic();
+        air.ptt = false;
+        return new Promise(function (resolve, reject) {
+          var cfg = {};
+          try { cfg = JSON.parse(json); } catch (e) { reject("address"); return; }
+          air.rxDb = cfg.rx_db || 0;
+          air.txDb = cfg.tx_db || 0;
+          air.muted = !!cfg.muted;
+          air.settle = function (reason) {
+            if (mine !== air.generation) return;
+            air.settle = null;
+            reject(reason || "closed");
+          };
+          var ws;
+          try { ws = new WebSocket(bridgeUrl()); }
+          catch (e) { reject("bridge"); return; }
+          air.ws = ws;
+          ws.binaryType = "arraybuffer";
+          var settled = false;
+          var timer = setTimeout(function () {
+            if (mine !== air.generation || settled) return;
+            settled = true;
+            air.settle = null;
+            try { ws.close(); } catch (e) {}
+            reject("timeout");
+          }, 12000);
+          function finish(ok, detail) {
+            if (mine !== air.generation || settled) return;
+            settled = true;
+            air.settle = null;
+            clearTimeout(timer);
+            if (ok) resolve("online");
+            else reject(detail || "closed");
+          }
+          ws.onopen = function () {
+            startPlayback();
+            try { ws.send(json); } catch (e) { finish(false, "bridge"); }
+          };
+          ws.onerror = function () {
+            if (!settled) finish(false, "bridge");
+          };
+          ws.onclose = function () {
+            if (mine !== air.generation) return;
+            emit({ op: "status", state: "closed", detail: "closed" });
+            if (!settled) finish(false, "closed");
+          };
+          ws.onmessage = function (ev) {
+            if (typeof ev.data !== "string") {
+              enqueue(ev.data);
+              return;
+            }
+            var msg;
+            try { msg = JSON.parse(ev.data); } catch (e) { return; }
+            emit(msg);
+            if (msg.op === "status" && msg.state === "online") finish(true);
+            else if (msg.op === "status" && msg.state === "fail") finish(false, msg.detail || "fail");
+          };
+        });
+      };
+      window.callslotAirClose = function () {
+        air.generation += 1;
+        air.ptt = false;
+        stopMic();
+        air.play = [];
+        if (air.settle) {
+          var settle = air.settle;
+          air.settle = null;
+          settle("replaced");
+        }
+        if (air.ws) {
+          air.ws.onclose = null;
+          air.ws.onmessage = null;
+          try { air.ws.close(); } catch (e) {}
+          air.ws = null;
+        }
+      };
+      window.callslotAirPtt = function (down) {
+        air.ptt = !!down;
+        if (air.ptt) startMic();
+        else stopMic();
+        if (air.ws && air.ws.readyState === 1) {
+          try { air.ws.send(JSON.stringify({ op: "ptt", down: air.ptt })); } catch (e) {}
+        }
+      };
+      window.callslotAirTune = function (dst, priv) {
+        if (air.ws && air.ws.readyState === 1) {
+          try { air.ws.send(JSON.stringify({ op: "tune", dst: dst, private: !!priv })); } catch (e) {}
+        }
+      };
+      window.callslotAirGain = function (rx, tx) {
+        air.rxDb = rx;
+        air.txDb = tx;
+      };
+      window.callslotAirMute = function (muted) {
+        air.muted = !!muted;
+      };
+    })();
+  </script>
+</body>
+</html>

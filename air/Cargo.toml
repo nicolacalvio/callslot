@@ -1,0 +1,13 @@
+[package]
+name = "callslot-air"
+version = "0.1.0"
+edition = "2021"
+description = "Local Homebrew bridge: mbelib-neo AMBE+2 and a Brandmeister session"
+license = "GPL-2.0-or-later"
+publish = false
+
+[dependencies]
+libloading = "0.8"
+serde_json = "1"
+sha2 = "0.10"
+tungstenite = "0.24"

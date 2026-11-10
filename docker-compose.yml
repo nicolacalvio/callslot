@@ -1,0 +1,18 @@
+services:
+  callslot:
+    build: .
+    image: callslot-air:local
+    container_name: callslot-air
+    restart: unless-stopped
+    init: true
+    environment:
+      CALLSLOT_BIND: 0.0.0.0:8770
+      CALLSLOT_VOCODER: /usr/local/lib/libcallslot-vocoder.so
+      CALLSLOT_MASTERS: brandmeister.network,tgif.network,ipsc2.net,opendmr.net
+    networks:
+      - orarioo
+
+networks:
+  orarioo:
+    external: true
+    name: php_unocinquezero_orarioo-network

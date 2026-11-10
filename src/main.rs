@@ -1,3 +1,5 @@
+mod country;
+mod geo;
 mod glue;
 mod model;
 mod text;
@@ -15,6 +17,28 @@ use yew::prelude::*;
 fn app() -> Html {
     let state = use_reducer(State::load);
     let log_node = use_node_ref();
+
+    {
+        let kick = state.air.kick;
+        let retry = state
+            .air
+            .reconnect_id
+            .and_then(|id| state.link_request(id).ok().map(|request| (id, request)));
+        let dispatch = state.dispatcher();
+        use_effect_with(kick, move |&kick| {
+            if kick != 0 {
+                if let Some((id, request)) = retry {
+                    spawn_local(async move {
+                        match glue::air_open(&request).await {
+                            Ok(()) => dispatch.dispatch(Action::AirOnline(id)),
+                            Err(message) => dispatch.dispatch(Action::AirFailed { id, message }),
+                        }
+                    });
+                }
+            }
+            || ()
+        });
+    }
 
     {
         let boot = if state.store.settings.auto_connect {

@@ -8,7 +8,7 @@ services:
     environment:
       CALLSLOT_BIND: 0.0.0.0:8770
       CALLSLOT_VOCODER: /usr/local/lib/libcallslot-vocoder.so
-      CALLSLOT_MASTERS: brandmeister.network,tgif.network,ipsc2.net,opendmr.net
+      CALLSLOT_MASTERS: brandmeister.network,tgif.network,ipsc2.net,opendmr.net,xreflector.net
     networks:
       - orarioo
 

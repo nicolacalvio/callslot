@@ -37,6 +37,14 @@ pub enum Net {
     Ipsc2,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Proto {
+    #[default]
+    Homebrew,
+    Odtp,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AprsIcon {
     Mic,
@@ -64,6 +72,8 @@ pub enum Screen {
     DmrData,
     Firmware,
     About,
+    Car,
+    Map,
 }
 
 #[derive(Clone, PartialEq)]
@@ -99,6 +109,14 @@ pub enum Note {
     EmptyDir,
     ColKeep,
     NameNeeded,
+    AprsNeed,
+    AprsOffline,
+    AprsSent,
+    AprsDown,
+    AprsInbox(String),
+    ScanNeed,
+    ScanLive,
+    BurstFail,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -107,6 +125,8 @@ pub struct Server {
     pub name_key: String,
     pub address: String,
     pub net: Net,
+    #[serde(default)]
+    pub proto: Proto,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -132,6 +152,8 @@ pub struct Dmrid {
     pub dmr_id: u32,
     pub callsign: String,
     pub name: String,
+    #[serde(default)]
+    pub country: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -168,6 +190,8 @@ pub struct LogRow {
     pub target: String,
     pub dur_secs: u32,
     pub mine: bool,
+    #[serde(default)]
+    pub country: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -207,7 +231,9 @@ pub struct Settings {
     pub auto_connect: bool,
     pub auto_reconnect: bool,
     pub reconnect_retries: u32,
+    #[serde(default, rename = "open_tg_on_network")]
     pub open_tg: bool,
+    #[serde(default, rename = "unlink_4000_on_network")]
     pub unlink_4000: bool,
     pub aprs_on: bool,
     pub aprs_icon: AprsIcon,
@@ -223,6 +249,12 @@ pub struct Settings {
     pub keep_awake: bool,
     pub custom_url: String,
     pub speaker_muted: bool,
+    #[serde(default)]
+    pub aprs_locator: String,
+    #[serde(default)]
+    pub aprs_pass: String,
+    #[serde(default)]
+    pub car_on_load: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -236,6 +268,8 @@ pub struct Store {
     pub servers: Vec<Server>,
     pub talkgroups: Vec<Talkgroup>,
     pub favourites: Vec<u32>,
+    #[serde(default)]
+    pub starred_servers: Vec<u32>,
     pub recents: Vec<u32>,
     pub contacts: Vec<Contact>,
     pub directory: Vec<Dmrid>,
@@ -251,8 +285,10 @@ pub struct Store {
 #[derive(Clone)]
 pub struct Heard {
     pub dmr_id: u32,
+    pub exercise: bool,
     pub callsign: String,
     pub name: String,
+    pub country: String,
     pub started_ms: f64,
     pub planned_ms: f64,
 }
@@ -270,6 +306,23 @@ pub struct Air {
     pub live: bool,
     pub opening: bool,
     pub attempt: Option<u32>,
+    pub odtp: bool,
+    pub scanning: bool,
+    pub scan_index: usize,
+    pub scan_at: f64,
+    pub scan_tg: Option<u32>,
+    pub reconnect_left: u32,
+    pub reconnect_at: f64,
+    pub reconnect_id: Option<u32>,
+    pub kick: u32,
+    pub user_hangup: bool,
+    pub aprs_up: bool,
+}
+
+#[derive(Clone)]
+pub struct AprsMsg {
+    pub from: String,
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -306,6 +359,10 @@ pub struct State {
     pub listening_key: bool,
     pub notice: Option<Note>,
     pub mic_ok: Option<bool>,
+    pub aprs_log: Vec<AprsMsg>,
+    pub aprs_to: String,
+    pub aprs_text: String,
+    pub car_dim: bool,
 }
 
 #[derive(Clone)]
@@ -373,6 +430,17 @@ pub enum Action {
     OpenTgPicker(bool),
     Notice(Note),
     SetBackground(bool),
+    ToggleServerStar(u32),
+    StartScan,
+    StopScan,
+    SetAprsLocator(String),
+    SetAprsPass(String),
+    SetAprsTo(String),
+    SetAprsText(String),
+    SendAprs,
+    CarPtt,
+    LeaveCar,
+    SetCarDim(bool),
     AirOpening(u32),
     AirOnline(u32),
     AirFailed { id: u32, message: String },
@@ -402,6 +470,7 @@ pub enum Toggle {
     Vibrate,
     KeepAwake,
     Mute,
+    CarLoad,
 }
 
 #[derive(Clone, Copy)]
@@ -420,8 +489,8 @@ impl Default for Settings {
             contrast: Contrast::Soft,
             agc_rx: true,
             agc_tx: true,
-            rx_gain: 0,
-            tx_gain: 0,
+            rx_gain: 12,
+            tx_gain: 13,
             key_tone: true,
             ptt_tone: true,
             end_tone: false,
@@ -436,7 +505,7 @@ impl Default for Settings {
             auto_connect: false,
             auto_reconnect: true,
             reconnect_retries: 5,
-            open_tg: true,
+            open_tg: false,
             unlink_4000: false,
             aprs_on: false,
             aprs_icon: AprsIcon::Mic,
@@ -452,6 +521,9 @@ impl Default for Settings {
             keep_awake: true,
             custom_url: String::new(),
             speaker_muted: false,
+            aprs_locator: String::new(),
+            aprs_pass: String::new(),
+            car_on_load: false,
         }
     }
 }
@@ -470,6 +542,17 @@ impl Default for Air {
             live: false,
             opening: false,
             attempt: None,
+            odtp: false,
+            scanning: false,
+            scan_index: 0,
+            scan_at: 0.0,
+            scan_tg: None,
+            reconnect_left: 0,
+            reconnect_at: 0.0,
+            reconnect_id: None,
+            kick: 0,
+            user_hangup: false,
+            aprs_up: false,
         }
     }
 }
@@ -486,6 +569,7 @@ impl Store {
             servers: builtin_servers(),
             talkgroups: builtin_tgs(),
             favourites: Vec::new(),
+            starred_servers: Vec::new(),
             recents: Vec::new(),
             contacts: Vec::new(),
             directory: Vec::new(),
@@ -522,6 +606,20 @@ impl Store {
     fn ensure_builtin(&mut self) {
         if self.servers.is_empty() {
             self.servers = builtin_servers();
+        } else {
+            for builtin in builtin_servers() {
+                if let Some(existing) = self
+                    .servers
+                    .iter_mut()
+                    .find(|server| server.name_key == builtin.name_key)
+                {
+                    existing.address = builtin.address;
+                    existing.net = builtin.net;
+                    existing.proto = builtin.proto;
+                } else {
+                    self.servers.push(builtin);
+                }
+            }
         }
         if self.talkgroups.is_empty() {
             self.talkgroups = builtin_tgs();
@@ -539,14 +637,20 @@ impl Store {
 
 impl State {
     pub fn load() -> Self {
+        let store = Store::load();
+        let screen = if store.settings.car_on_load {
+            vec![Screen::Car]
+        } else {
+            vec![Screen::Radio]
+        };
         Self {
-            store: Store::load(),
+            store,
             air: Air {
                 rng: (now_ms() as u32).wrapping_mul(17).max(1),
                 now_ms: now_ms(),
                 ..Air::default()
             },
-            screen: vec![Screen::Radio],
+            screen,
             dialog: None,
             query: String::new(),
             draft: None,
@@ -556,6 +660,10 @@ impl State {
             listening_key: false,
             notice: None,
             mic_ok: None,
+            aprs_log: Vec::new(),
+            aprs_to: String::new(),
+            aprs_text: String::new(),
+            car_dim: false,
         }
     }
 
@@ -564,13 +672,18 @@ impl State {
     }
 
     pub fn pause_tick(&self) -> bool {
-        if self.air.tx_started.is_some() || self.air.rx.is_some() {
+        if self.air.tx_started.is_some()
+            || self.air.rx.is_some()
+            || self.air.scanning
+            || self.air.reconnect_at > 0.0
+            || self.air.opening
+        {
             return false;
         }
         if self.dialog.is_some() {
             return true;
         }
-        !matches!(self.top(), Screen::Radio | Screen::Profiles)
+        !matches!(self.top(), Screen::Radio | Screen::Profiles | Screen::Car)
     }
 
     pub fn active(&self) -> Option<&Profile> {
@@ -677,7 +790,7 @@ impl State {
             Action::Power => {
                 self.tap();
                 if self.store.connected || self.air.live || self.air.opening {
-                    self.drop_link();
+                    self.hangup();
                     true
                 } else {
                     self.screen = vec![Screen::Profiles];
@@ -728,19 +841,36 @@ impl State {
             Action::SaveDraft => self.save_draft(),
             Action::Disconnect => {
                 self.tap();
-                self.drop_link();
+                self.hangup();
                 true
             }
             Action::AirOpening(id) => {
+                self.air.user_hangup = false;
+                self.air.reconnect_at = 0.0;
+                self.air.reconnect_left = 0;
+                self.air.reconnect_id = None;
                 self.air.opening = true;
                 self.air.attempt = Some(id);
                 self.notice = Some(Note::Air("linking".into()));
                 false
             }
             Action::AirOnline(id) => {
+                if self.air.user_hangup {
+                    glue::air_close();
+                    return false;
+                }
                 if self.air.opening && self.air.attempt == Some(id) {
                     self.air.opening = false;
                     self.air.live = true;
+                    self.air.reconnect_id = None;
+                    self.air.reconnect_left = self.store.settings.reconnect_retries;
+                    self.air.odtp = self
+                        .store
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| self.server(p.server_id))
+                        .is_some_and(|s| s.proto == Proto::Odtp);
                     let linked = self.connect(id);
                     if !linked {
                         self.air.live = false;
@@ -770,17 +900,7 @@ impl State {
             }
             Action::SelectLiveTg(id) => self.select_live_tg(id),
             Action::SelectPrivate(id, label) => {
-                self.tap();
-                self.store.target = Some(Target {
-                    kind: TargetKind::Private,
-                    number: id,
-                    id,
-                    label,
-                });
-                self.dialog = None;
-                self.end_rx();
-                self.retune();
-                true
+                return self.select_private(id, label);
             }
             Action::DialPrivate => self.dial_private(),
             Action::SetQuery(v) => {
@@ -893,13 +1013,7 @@ impl State {
             }
             Action::RestoreHosts => {
                 self.tap();
-                let old = self.store.servers.clone();
-                self.store.servers = builtin_servers();
-                for server in &mut self.store.servers {
-                    if let Some(prev) = old.iter().find(|s| s.id == server.id) {
-                        server.address = prev.address.clone();
-                    }
-                }
+                self.store.ensure_builtin();
                 self.notice = Some(Note::Hosts);
                 true
             }
@@ -944,9 +1058,12 @@ impl State {
             }
             Action::EditServerAddress(id, address) => {
                 if let Some(server) = self.store.servers.iter_mut().find(|s| s.id == id) {
-                    server.address = address;
+                    if !server.is_preset() {
+                        server.address = address;
+                        return true;
+                    }
                 }
-                true
+                false
             }
             Action::AddCustomTg(number) => self.add_custom_tg(number),
             Action::OpenTgPicker(live) => {
@@ -966,6 +1083,73 @@ impl State {
                 self.dialog = None;
                 true
             }
+            Action::ToggleServerStar(id) => {
+                self.tap();
+                if let Some(pos) = self
+                    .store
+                    .starred_servers
+                    .iter()
+                    .position(|item| *item == id)
+                {
+                    self.store.starred_servers.remove(pos);
+                } else {
+                    self.store.starred_servers.push(id);
+                }
+                true
+            }
+            Action::StartScan => self.start_scan(),
+            Action::StopScan => {
+                self.tap();
+                self.stop_scan_user();
+                true
+            }
+            Action::SetAprsLocator(v) => {
+                self.store.settings.aprs_locator = v
+                    .chars()
+                    .filter(|ch| ch.is_ascii_alphanumeric())
+                    .take(8)
+                    .collect::<String>()
+                    .to_ascii_uppercase();
+                true
+            }
+            Action::SetAprsPass(v) => {
+                self.store.settings.aprs_pass =
+                    v.chars().filter(|ch| !ch.is_control()).take(16).collect();
+                true
+            }
+            Action::SetAprsTo(v) => {
+                self.aprs_to = v
+                    .chars()
+                    .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+                    .take(9)
+                    .collect::<String>()
+                    .to_ascii_uppercase();
+                false
+            }
+            Action::SetAprsText(v) => {
+                self.aprs_text = v.chars().filter(|ch| !ch.is_control()).take(67).collect();
+                false
+            }
+            Action::SendAprs => self.send_aprs(),
+            Action::CarPtt => {
+                if self.air.tx_started.is_some() {
+                    self.stop_tx(true);
+                    true
+                } else {
+                    self.start_tx()
+                }
+            }
+            Action::LeaveCar => {
+                self.end_tx(false);
+                self.tap();
+                self.screen = vec![Screen::Radio];
+                false
+            }
+            Action::SetCarDim(on) => {
+                self.tap();
+                self.car_dim = on;
+                false
+            }
         }
     }
 
@@ -983,7 +1167,12 @@ impl State {
             callsign: String::new(),
             dmr_id: String::new(),
             essid: String::new(),
-            server_id: self.store.servers.first().map(|s| s.id).unwrap_or(1),
+            server_id: self
+                .store
+                .servers
+                .iter()
+                .find(|s| s.name_key == "bm_italy")
+                .map_or(1, |s| s.id),
             password: String::new(),
             show_password: false,
             talkgroup_id: None,
@@ -1063,10 +1252,30 @@ impl State {
         let tg = self.tg(tg_id).ok_or(Note::NeedTg)?;
         let server = self.server(profile.server_id).ok_or(Note::NeedHost)?;
         let (host, port) = split_master(&server.address).ok_or(Note::NeedHost)?;
+        let settings = &self.store.settings;
+        let positioned = crate::geo::locator_center(&settings.aprs_locator).is_some();
+        let aprs = if settings.aprs_on
+            && positioned
+            && !settings.aprs_pass.trim().is_empty()
+            && !profile.callsign.trim().is_empty()
+        {
+            Some(serde_json::json!({
+                "on": true,
+                "callsign": profile.callsign,
+                "passcode": settings.aprs_pass,
+                "ssid": settings.aprs_ssid,
+                "comment": settings.aprs_status,
+                "icon": aprs_icon_name(settings.aprs_icon),
+                "minutes": settings.aprs_minutes,
+            }))
+        } else {
+            None
+        };
         Ok(serde_json::json!({
             "op": "open",
             "host": host,
             "port": port,
+            "proto": if server.proto == Proto::Odtp { "odtp" } else { "homebrew" },
             "dmr_id": profile.dmr_id,
             "essid": profile.essid,
             "password": profile.password,
@@ -1074,10 +1283,12 @@ impl State {
             "dst": tg.number,
             "slot": 2,
             "cc": 1,
-            "private": false,
-            "rx_db": self.store.settings.rx_gain,
-            "tx_db": self.store.settings.tx_gain,
-            "muted": self.store.settings.speaker_muted,
+            "private": is_parrot(server.net, tg.number),
+            "rx_db": settings.rx_gain,
+            "tx_db": settings.tx_gain,
+            "muted": settings.speaker_muted,
+            "locator": settings.aprs_locator,
+            "aprs": aprs,
         })
         .to_string())
     }
@@ -1099,21 +1310,51 @@ impl State {
         self.apply_group_target(tg_id);
         self.sys("connect");
         if self.store.settings.open_tg {
-            self.sys("open");
+            self.open_target();
         }
         if self.store.settings.connection_alert {
             self.alert_connection(true);
         }
-        if self.store.settings.aprs_on {
-            self.store.settings.last_beacon_ms = Some(self.clock());
-            self.sys("beacon");
+        if self.top() != Screen::Car {
+            self.screen = vec![Screen::Radio];
         }
-        self.screen = vec![Screen::Radio];
         self.notice = None;
         true
     }
 
+    fn hangup(&mut self) {
+        self.air.user_hangup = true;
+        self.air.reconnect_at = 0.0;
+        self.air.reconnect_id = None;
+        self.drop_link();
+    }
+
+    fn schedule_reconnect(&mut self, id: u32, detail: &str) {
+        if self.store.settings.auto_reconnect
+            && !self.air.user_hangup
+            && self.air.reconnect_left > 0
+            && !detail.starts_with("rejected")
+            && !matches!(
+                detail,
+                "master" | "vocoder" | "address" | "invalid_challenge"
+            )
+        {
+            let used = self
+                .store
+                .settings
+                .reconnect_retries
+                .saturating_sub(self.air.reconnect_left);
+            self.air.reconnect_id = Some(id);
+            self.air.reconnect_at = self.clock() + f64::from(2000u32 << used.min(4));
+        } else {
+            self.air.reconnect_id = None;
+            self.air.reconnect_at = 0.0;
+        }
+    }
+
     fn drop_link(&mut self) {
+        self.stop_scan_user();
+        self.air.aprs_up = false;
         let linked = self.air.live || self.air.opening;
         self.air.live = false;
         self.air.opening = false;
@@ -1127,13 +1368,14 @@ impl State {
     }
 
     fn air_failed(&mut self, id: u32, message: String) -> bool {
-        if message == "replaced" {
+        if message == "replaced" || self.air.attempt != Some(id) {
             return false;
         }
         if self.air.opening && self.air.attempt == Some(id) {
             self.air.opening = false;
             self.air.attempt = None;
             glue::air_close();
+            self.schedule_reconnect(id, &message);
             self.notice = Some(Note::Air(message));
             return false;
         }
@@ -1164,7 +1406,80 @@ impl State {
                 }
                 let src = value.get("src").and_then(|item| item.as_u64()).unwrap_or(0) as u32;
                 let dst = value.get("dst").and_then(|item| item.as_u64()).unwrap_or(0) as u32;
-                self.hear(src, dst)
+                self.hear(src, dst, value["callsign"].as_str().unwrap_or_default())
+            }
+            Some("caller") if self.air.live => {
+                let Some(src) = value["src"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
+                    return false;
+                };
+                let Some(callsign) =
+                    normalize_callsign(value["callsign"].as_str().unwrap_or_default())
+                else {
+                    return false;
+                };
+                let numeric = src.to_string();
+                let mut changed = false;
+                for heard in [&mut self.air.rx, &mut self.air.last].into_iter().flatten() {
+                    if heard.dmr_id == src && heard.callsign == numeric {
+                        let country = heard.country.clone();
+                        update_rx_identity(
+                            heard,
+                            &mut self.store.log,
+                            src,
+                            &callsign,
+                            "",
+                            &country,
+                        );
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            Some("burst") if self.air.live => {
+                if value["ok"].as_bool() == Some(true) {
+                    match value["why"].as_str() {
+                        Some("open") => self.sys("open"),
+                        Some("unlink") => self.sys("unlink"),
+                        _ => return false,
+                    }
+                    true
+                } else {
+                    self.notice = Some(Note::BurstFail);
+                    false
+                }
+            }
+            Some("aprs") if self.air.live => {
+                match value["state"].as_str() {
+                    Some("up") => self.air.aprs_up = true,
+                    Some("down") => {
+                        self.air.aprs_up = false;
+                        self.notice = Some(Note::AprsDown);
+                    }
+                    Some("beacon") => {
+                        self.store.settings.last_beacon_ms = Some(self.clock());
+                        self.sys("beacon");
+                        return true;
+                    }
+                    Some("inbox") => {
+                        let from = value["from"].as_str().unwrap_or_default().to_owned();
+                        let text = value["text"].as_str().unwrap_or_default().to_owned();
+                        if self.aprs_log.len() >= 50 {
+                            self.aprs_log.remove(0);
+                        }
+                        self.notice = Some(Note::AprsInbox(from.clone()));
+                        self.aprs_log.push(AprsMsg { from, text });
+                    }
+                    Some("message") => {
+                        self.notice = Some(if value["ok"].as_bool() == Some(true) {
+                            self.aprs_text.clear();
+                            Note::AprsSent
+                        } else {
+                            Note::AprsOffline
+                        });
+                    }
+                    _ => {}
+                }
+                false
             }
             Some("mic") => {
                 self.mic_ok = Some(false);
@@ -1172,7 +1487,10 @@ impl State {
                 false
             }
             Some("status") if self.air.live => {
-                let state = value.get("state").and_then(|item| item.as_str()).unwrap_or("");
+                let state = value
+                    .get("state")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("");
                 if matches!(state, "closed" | "fail") {
                     let detail = value
                         .get("detail")
@@ -1180,7 +1498,11 @@ impl State {
                         .filter(|text| !text.is_empty())
                         .unwrap_or(state)
                         .to_string();
+                    let id = self.store.active_profile;
                     self.drop_link();
+                    if let Some(id) = id {
+                        self.schedule_reconnect(id, &detail);
+                    }
                     self.notice = Some(Note::Air(detail));
                     return true;
                 }
@@ -1190,17 +1512,40 @@ impl State {
         }
     }
 
-    fn hear(&mut self, src: u32, dst: u32) -> bool {
+    fn hear(&mut self, src: u32, dst: u32, network_call: &str) -> bool {
         if self.air.tx_started.is_some() {
             return false;
         }
-        if self.air.rx.as_ref().is_some_and(|heard| heard.dmr_id == src) {
-            return false;
+        let network_call = normalize_callsign(network_call);
+        let (mut callsign, name) = if src == 0 {
+            (
+                crate::text::t(self.store.settings.lang)
+                    .unknown_caller
+                    .into(),
+                String::new(),
+            )
+        } else if src == 9990 {
+            ("Parrot".into(), String::new())
+        } else {
+            self.lookup_id(src)
+        };
+        if let Some(call) = &network_call {
+            callsign = call.clone();
         }
-        if self.air.rx.is_some() {
-            self.end_rx();
+        let country = self.country(src);
+        if let Some(heard) = self.air.rx.as_mut() {
+            if heard.dmr_id == src {
+                if network_call.is_none() || heard.callsign == callsign {
+                    return false;
+                }
+            } else if heard.dmr_id != 0 || src == 0 {
+                self.end_rx();
+            }
         }
-        let (callsign, name) = self.lookup_id(src);
+        if let Some(heard) = self.air.rx.as_mut() {
+            update_rx_identity(heard, &mut self.store.log, src, &callsign, &name, &country);
+            return true;
+        }
         let started = self.clock();
         self.push_log(LogRow {
             at_ms: started,
@@ -1209,9 +1554,12 @@ impl State {
             target: dst.to_string(),
             dur_secs: 0,
             mine: false,
+            country: country.clone(),
         });
         self.air.rx = Some(Heard {
             dmr_id: src,
+            exercise: false,
+            country,
             callsign,
             name,
             started_ms: started,
@@ -1233,11 +1581,26 @@ impl State {
         true
     }
 
+    fn country(&self, id: u32) -> String {
+        let country = self
+            .store
+            .directory
+            .iter()
+            .find(|row| row.dmr_id == id)
+            .map_or("", |row| row.country.as_str());
+        crate::country::label(id, country, self.store.settings.lang)
+    }
+
     fn lookup_id(&self, id: u32) -> (String, String) {
         if let Some(row) = self.store.directory.iter().find(|row| row.dmr_id == id) {
             return (row.callsign.clone(), row.name.clone());
         }
-        if let Some(contact) = self.store.contacts.iter().find(|contact| contact.dmr_id == id) {
+        if let Some(contact) = self
+            .store
+            .contacts
+            .iter()
+            .find(|contact| contact.dmr_id == id)
+        {
             return (contact.callsign.clone(), contact.name.clone());
         }
         (id.to_string(), String::new())
@@ -1268,8 +1631,10 @@ impl State {
             return false;
         };
         self.tap();
+        if self.air.attempt == Some(id) || self.air.reconnect_id == Some(id) {
+            self.hangup();
+        }
         if self.store.active_profile == Some(id) {
-            self.drop_link();
             self.store.active_profile = None;
             self.store.target = None;
         }
@@ -1281,12 +1646,11 @@ impl State {
 
     fn select_live_tg(&mut self, id: u32) -> bool {
         self.tap();
-        let previous = self.store.target.as_ref().map(|t| t.number);
-        if self.store.settings.unlink_4000 && self.store.connected {
-            if previous != Some(4000) {
-                self.sys("unlink");
-            }
+        if self.tg(id).is_none() || self.air.tx_started.is_some() {
+            return false;
         }
+        self.stop_scan_user();
+        let previous = self.store.target.as_ref().map(|t| t.number);
         self.apply_group_target(id);
         if let Some(pid) = self.store.active_profile {
             if let Some(profile) = self.store.profiles.iter_mut().find(|p| p.id == pid) {
@@ -1307,18 +1671,114 @@ impl State {
         }
         self.dialog = None;
         self.retune();
+        if self.air.live
+            && !self.air.odtp
+            && previous != self.store.target.as_ref().map(|t| t.number)
+        {
+            if self.store.settings.unlink_4000 && previous != Some(4000) {
+                glue::air_control(serde_json::json!({"op":"burst","dst":4000,"why":"unlink"}));
+            }
+            if self.store.settings.open_tg {
+                self.open_target();
+            }
+        }
         true
+    }
+
+    fn open_target(&self) {
+        if let Some(target) = self
+            .store
+            .target
+            .as_ref()
+            .filter(|target| target.kind == TargetKind::Group && target.number != 4000)
+        {
+            if self.air.live && !self.air.odtp {
+                glue::air_control(
+                    serde_json::json!({"op":"burst","dst":target.number,"why":"open"}),
+                );
+            }
+        }
+    }
+
+    fn send_aprs(&mut self) -> bool {
+        if !self.air.aprs_up {
+            self.notice = Some(Note::AprsOffline);
+        } else if self.aprs_to.is_empty() || self.aprs_text.trim().is_empty() {
+            self.notice = Some(Note::AprsNeed);
+        } else {
+            glue::air_control(
+                serde_json::json!({"op":"aprs","to":self.aprs_to,"text":self.aprs_text}),
+            );
+        }
+        false
+    }
+
+    fn start_scan(&mut self) -> bool {
+        if !self.air.live || self.air.odtp || self.air.tx_started.is_some() || self.air.rx.is_some()
+        {
+            self.notice = Some(Note::ScanLive);
+            return false;
+        }
+        if !self
+            .store
+            .favourites
+            .iter()
+            .any(|&id| self.tg(id).is_some())
+        {
+            self.notice = Some(Note::ScanNeed);
+            return false;
+        }
+        self.air.scan_index = 0;
+        self.air.scanning = true;
+        self.scan_step(self.clock());
+        false
+    }
+
+    fn scan_step(&mut self, now: f64) {
+        let groups: Vec<u32> = self
+            .store
+            .favourites
+            .iter()
+            .filter_map(|&id| self.tg(id).map(|tg| tg.number))
+            .collect();
+        if groups.is_empty() {
+            self.stop_scan_user();
+            return;
+        }
+        let number = groups[self.air.scan_index % groups.len()];
+        self.air.scan_index = (self.air.scan_index + 1) % groups.len();
+        self.air.scan_tg = Some(number);
+        self.air.scan_at = now + 5000.0;
+        glue::air_control(serde_json::json!({"op":"scan","dst":number}));
+    }
+
+    fn stop_scan_user(&mut self) {
+        if self.air.scanning {
+            self.air.scanning = false;
+            self.air.scan_tg = None;
+            glue::air_control(serde_json::json!({"op":"scan","dst":0}));
+        }
     }
 
     fn apply_group_target(&mut self, id: u32) {
         let Some(tg) = self.store.talkgroups.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        let parrot = self
+            .active()
+            .and_then(|profile| self.server(profile.server_id))
+            .is_some_and(|server| is_parrot(server.net, tg.number));
         self.store.target = Some(Target {
-            kind: TargetKind::Group,
+            kind: if parrot {
+                TargetKind::Private
+            } else {
+                TargetKind::Group
+            },
             id: tg.id,
             number: tg.number,
-            label: if tg.custom_name.is_empty() {
+            label: if parrot {
+                "Parrot · 9990".into()
+            } else if tg.custom_name.is_empty() {
                 tg.number.to_string()
             } else {
                 tg.custom_name
@@ -1337,7 +1797,7 @@ impl State {
             self.notice = Some(Note::NameNeeded);
             return false;
         };
-        if self.dial.len() != 7 {
+        if self.dial.len() != 7 && id != 9990 {
             self.notice = Some(Note::NameNeeded);
             return false;
         }
@@ -1356,6 +1816,15 @@ impl State {
                     .map(|c| format!("{} {}", c.callsign, c.name))
             })
             .unwrap_or_else(|| id.to_string());
+        self.select_private(id, label)
+    }
+
+    fn select_private(&mut self, id: u32, label: String) -> bool {
+        if self.air.tx_started.is_some() {
+            self.notice = Some(Note::Busy);
+            return false;
+        }
+        self.stop_scan_user();
         self.store.target = Some(Target {
             kind: TargetKind::Private,
             id,
@@ -1461,6 +1930,7 @@ impl State {
                 settings.keep_awake = !settings.keep_awake;
                 glue::wake(settings.keep_awake);
             }
+            Toggle::CarLoad => settings.car_on_load = !settings.car_on_load,
             Toggle::Mute => {
                 settings.speaker_muted = !settings.speaker_muted;
                 glue::air_mute(settings.speaker_muted);
@@ -1536,6 +2006,7 @@ impl State {
             self.notice = Some(Note::Busy);
             return false;
         }
+        self.stop_scan_user();
         self.end_rx();
         let now = self.clock();
         self.air.tx_started = Some(now);
@@ -1577,6 +2048,7 @@ impl State {
                 target,
                 dur_secs: secs,
                 mine: true,
+                country: self.country(profile.dmr_id),
             });
         }
         if tone && self.store.settings.end_tone && !self.store.settings.speaker_muted {
@@ -1635,19 +2107,19 @@ impl State {
             return persist;
         }
         self.air.meter = 2;
-        if self.store.settings.aprs_on && self.store.connected {
-            let mins = self.store.settings.aprs_minutes.max(1) as f64 * 60_000.0;
-            let due = self
-                .store
-                .settings
-                .last_beacon_ms
-                .map(|t| now - t >= mins)
-                .unwrap_or(true);
-            if due {
-                self.store.settings.last_beacon_ms = Some(now);
-                self.sys("beacon");
-                persist = true;
+        if self.air.reconnect_at > 0.0 && now >= self.air.reconnect_at {
+            self.air.reconnect_at = 0.0;
+            if self.store.settings.auto_reconnect {
+                if let Some(id) = self.air.reconnect_id {
+                    self.air.reconnect_left = self.air.reconnect_left.saturating_sub(1);
+                    self.air.opening = true;
+                    self.air.attempt = Some(id);
+                    self.air.kick = self.air.kick.wrapping_add(1);
+                }
             }
+        }
+        if self.air.scanning && now >= self.air.scan_at {
+            self.scan_step(now);
         }
         if self.store.connected
             && !self.air.live
@@ -1694,9 +2166,12 @@ impl State {
             target: target.clone(),
             dur_secs: 0,
             mine: false,
+            country: String::new(),
         });
         self.air.rx = Some(Heard {
             dmr_id: 0,
+            exercise: true,
+            country: String::new(),
             callsign,
             name: person,
             started_ms: started,
@@ -1740,7 +2215,10 @@ impl State {
     fn import_backup(&mut self, text: &str) -> bool {
         match serde_json::from_str::<Store>(text) {
             Ok(mut store) if store.version == 1 => {
+                self.hangup();
                 store.ensure_builtin();
+                store.connected = false;
+                store.connected_at = None;
                 self.store = store;
                 self.air = Air::default();
                 self.air.now_ms = now_ms();
@@ -1875,6 +2353,53 @@ pub fn kb(bytes: u64) -> String {
     format!("{:.1} KB", bytes as f64 / 1024.0)
 }
 
+fn aprs_icon_name(icon: AprsIcon) -> &'static str {
+    match icon {
+        AprsIcon::Mic => "mic",
+        AprsIcon::Dx => "dx",
+        AprsIcon::Star => "star",
+        AprsIcon::Plane => "plane",
+        AprsIcon::Car => "car",
+    }
+}
+
+fn normalize_callsign(value: &str) -> Option<String> {
+    let value = value.trim();
+    ((3..=10).contains(&value.len())
+        && value.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-')))
+    .then(|| value.to_ascii_uppercase())
+}
+
+fn update_rx_identity(
+    heard: &mut Heard,
+    log: &mut [LogRow],
+    src: u32,
+    callsign: &str,
+    name: &str,
+    country: &str,
+) {
+    heard.dmr_id = src;
+    heard.callsign = callsign.into();
+    heard.name = name.into();
+    heard.country = country.into();
+    if let Some(row) = log
+        .iter_mut()
+        .rev()
+        .find(|row| !row.mine && row.at_ms == heard.started_ms)
+    {
+        row.callsign = callsign.into();
+        row.name = name.into();
+        row.country = country.into();
+    }
+}
+
+fn is_parrot(net: Net, number: u32) -> bool {
+    net == Net::Brandmeister && number == 9990
+}
+
 fn split_master(address: &str) -> Option<(String, u16)> {
     let address = address.trim();
     if address.is_empty() || address.chars().any(|ch| ch.is_whitespace()) {
@@ -1890,33 +2415,85 @@ fn split_master(address: &str) -> Option<(String, u16)> {
     Some((address.to_string(), 62030))
 }
 
+const MASTER_PRESETS: &[(u32, &str, &str, Net)] = &[
+    (
+        1,
+        "bm_italy",
+        "2222.master.brandmeister.network:54006",
+        Net::Brandmeister,
+    ),
+    (
+        2,
+        "bm_france",
+        "2081.master.brandmeister.network:54006",
+        Net::Brandmeister,
+    ),
+    (3, "tgif_name", "tgif.network:62031", Net::Tgif),
+    (
+        4,
+        "ipsc_name",
+        "ipsc2-dl-hotspot.xreflector.net:55555",
+        Net::Ipsc2,
+    ),
+];
+
+impl Server {
+    pub fn is_preset(&self) -> bool {
+        MASTER_PRESETS
+            .iter()
+            .any(|&(_, key, _, _)| key == self.name_key)
+    }
+}
+
 fn builtin_servers() -> Vec<Server> {
-    vec![
-        Server {
-            id: 1,
-            name_key: "bm_italy".into(),
-            address: String::new(),
-            net: Net::Brandmeister,
-        },
-        Server {
-            id: 2,
-            name_key: "bm_france".into(),
-            address: String::new(),
-            net: Net::Brandmeister,
-        },
-        Server {
-            id: 3,
-            name_key: "tgif_name".into(),
-            address: String::new(),
-            net: Net::Tgif,
-        },
-        Server {
-            id: 4,
-            name_key: "ipsc_name".into(),
-            address: String::new(),
-            net: Net::Ipsc2,
-        },
-    ]
+    MASTER_PRESETS
+        .iter()
+        .map(|&(id, name_key, address, net)| Server {
+            id,
+            name_key: name_key.into(),
+            address: address.into(),
+            net,
+            proto: if net == Net::Brandmeister {
+                Proto::Odtp
+            } else {
+                Proto::Homebrew
+            },
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Proto, Store};
+
+    #[test]
+    fn resets_preset_overrides_and_keeps_custom_servers() {
+        let mut store = Store::fresh();
+        store.servers[0].address = "https://brandmeister.network/?page=masters".into();
+        store.servers[0].proto = Proto::Homebrew;
+        store.servers[1].address = "2081.master.brandmeister.network:62030".into();
+        let mut custom = store.servers[0].clone();
+        custom.id = 1001;
+        custom.name_key = "Custom master".into();
+        custom.address = "31.14.134.183:62031".into();
+        store.servers.push(custom);
+
+        store.ensure_builtin();
+
+        assert_eq!(store.servers[0].id, 1);
+        assert_eq!(
+            store.servers[0].address,
+            "2222.master.brandmeister.network:54006"
+        );
+        assert_eq!(
+            store.servers[1].address,
+            "2081.master.brandmeister.network:54006"
+        );
+        assert!(store.servers[0].proto == Proto::Odtp);
+        assert!(store.servers[1].proto == Proto::Odtp);
+        assert!(store.servers[2].proto == Proto::Homebrew);
+        assert_eq!(store.servers[4].address, "31.14.134.183:62031");
+    }
 }
 
 fn builtin_tgs() -> Vec<Talkgroup> {
@@ -1975,6 +2552,7 @@ fn parse_ids(text: &str) -> Result<Vec<Dmrid>, String> {
                 dmr_id: id,
                 callsign,
                 name,
+                country: item["country"].as_str().unwrap_or_default().to_owned(),
             });
         }
     }

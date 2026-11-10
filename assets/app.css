@@ -31,7 +31,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   --nav: #101726ee;
   --shadow: 0 12px 40px rgba(0, 0, 0, .28);
   width: min(440px, 100%);
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
   background: var(--bg);
   color: var(--text);
   position: relative;
@@ -63,8 +64,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 
 main {
   flex: 1;
+  min-height: 0;
   overflow: auto;
-  padding: 14px 14px 92px;
+  padding: 14px;
   overscroll-behavior: contain;
 }
 
@@ -175,12 +177,14 @@ main {
 }
 
 .nav {
-  position: absolute; left: 10px; right: 10px; bottom: 10px;
+  flex: none;
+  margin: 0 10px calc(10px + env(safe-area-inset-bottom));
   display: grid; grid-template-columns: repeat(3, 1fr);
   background: var(--nav); backdrop-filter: blur(10px);
   border: 1px solid var(--line); border-radius: 22px; padding: 6px;
 }
 .nav button {
+  min-height: 44px;
   border: 0; background: transparent; color: var(--muted);
   border-radius: 16px; padding: 8px 4px 6px; display: grid; justify-items: center; gap: 2px;
   font-size: 11px;
@@ -282,7 +286,7 @@ main {
 .linkish { border: 0; background: transparent; color: #8eb4d4; font-weight: 700; }
 
 .toast {
-  position: absolute; left: 16px; right: 16px; bottom: 84px; z-index: 6;
+  position: absolute; left: 16px; right: 16px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 6;
   background: #101722; color: white; border-radius: 14px; padding: 12px 14px;
   border: 1px solid #2c3850;
 }
@@ -302,3 +306,7 @@ main {
 .file input { display: none; }
 .file { justify-content: center; }
 svg { display: block; }
+
+.car-mode .ptt { min-height: 38vh; margin-block: 1rem; }
+.car-mode .wide { min-height: 3rem; margin-bottom: .5rem; }
+.car-mode.dim { opacity: .55; }

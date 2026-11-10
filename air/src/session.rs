@@ -1,6 +1,9 @@
 //! One browser socket and one Homebrew master.
 
+use crate::aprs;
 use crate::dmr::{self, Call, Inbound, Tx};
+use crate::geo;
+use crate::odtp;
 use crate::vocoder::Vocoder;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -13,10 +16,21 @@ use std::time::{Duration, Instant};
 use tungstenite::{accept, Message, WebSocket};
 
 const PACE: Duration = Duration::from_millis(60);
+const BURST_SAMPLES: usize = 480;
+const TX_PREFILL: usize = BURST_SAMPLES * 2;
+const SOCKET_POLL: Duration = Duration::from_millis(25);
+const TX_POLL: Duration = Duration::from_millis(5);
 const LOGIN_WAIT: Duration = Duration::from_secs(8);
 const MASTER_WAIT: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy)]
+enum Wire {
+    Homebrew,
+    Odtp,
+}
+
 struct Open {
+    wire: Wire,
     host: String,
     port: u16,
     dmr_id: u32,
@@ -27,13 +41,28 @@ struct Open {
     slot: u8,
     cc: u8,
     private_call: bool,
+    lat: f64,
+    lon: f64,
+    aprs: Option<aprs::Config>,
 }
 
+#[derive(Clone, Copy)]
 enum Phase {
     Salt,
     Auth,
     Config,
     Online,
+}
+
+impl Phase {
+    fn rejection_detail(self) -> &'static str {
+        match self {
+            Self::Salt => "rejected_id",
+            Self::Auth => "rejected_auth",
+            Self::Config => "rejected_config",
+            Self::Online => "closed",
+        }
+    }
 }
 
 struct Link {
@@ -44,6 +73,7 @@ struct Link {
     password: String,
     tx: Tx,
     keyed: bool,
+    ending: bool,
     pcm: VecDeque<i16>,
     pending: Option<u8>,
     ambe: VecDeque<u8>,
@@ -52,7 +82,21 @@ struct Link {
     last_master: Instant,
     deadline: Instant,
     playing: Option<Playing>,
-    needs_reset: bool,
+    voice_open: bool,
+    lat: f64,
+    lon: f64,
+    burst: Option<Burst>,
+    queued_open: Option<u32>,
+    scan_dst: Option<u32>,
+}
+
+struct Burst {
+    dst: u32,
+    private_call: bool,
+    tx: Tx,
+    phase: u8,
+    due: Instant,
+    arm_reset: bool,
 }
 
 struct Playing {
@@ -63,16 +107,18 @@ struct Playing {
 
 pub fn serve(_vocoder: Option<Vocoder>) -> Result<(), String> {
     let bind = std::env::var("CALLSLOT_BIND").unwrap_or_else(|_| "127.0.0.1:8770".to_string());
-    let listener = TcpListener::bind(&bind)
-        .map_err(|err| format!("ws://{bind} is not available: {err}"))?;
+    let listener =
+        TcpListener::bind(&bind).map_err(|err| format!("ws://{bind} is not available: {err}"))?;
     println!("Callslot bridge listening on ws://{bind}");
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let active = Arc::clone(&active);
         thread::spawn(move || {
-            let Ok(mut socket) = accept(stream) else { return };
-            let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(25)));
+            let Ok(mut socket) = accept(stream) else {
+                return;
+            };
+            let _ = socket.get_ref().set_read_timeout(Some(SOCKET_POLL));
             let _ = socket.get_ref().set_nodelay(true);
             if !acquire_session(&active) {
                 send_status(&mut socket, "fail", "busy");
@@ -115,9 +161,10 @@ impl Drop for SessionRelease {
 }
 
 fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
-    let mut link: Option<Link> = None;
+    let mut live: Option<Live> = None;
     let started = Instant::now();
     let mut marked = Instant::now();
+    let mut tx_polling = false;
     loop {
         if marked.elapsed() >= Duration::from_secs(20) {
             if socket.send(Message::Ping(Vec::new())).is_err() {
@@ -127,14 +174,23 @@ fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
-                if let Some(link) = link.as_mut() {
-                    on_text(link, &text);
+                if let Some(live) = live.as_mut() {
+                    if let Some(reply) = live.on_text(&text) {
+                        send_json(socket, &reply);
+                    }
                 } else if let Some(open) = parse_open(&text) {
-                    match Link::connect(&open) {
+                    let kind = match open.wire {
+                        Wire::Homebrew => "homebrew",
+                        Wire::Odtp => "odtp",
+                    };
+                    match Live::connect(open) {
                         Ok(ready) => {
-                            println!("session {} -> {}:{}", open.dmr_id, open.host, open.port);
+                            println!(
+                                "session {kind} {} -> {}:{}",
+                                ready.dmr_id, ready.host, ready.port
+                            );
                             send_status(socket, "connecting", "");
-                            link = Some(ready);
+                            live = Some(ready);
                         }
                         Err(detail) => {
                             send_status(socket, "fail", detail);
@@ -144,8 +200,8 @@ fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
                 }
             }
             Ok(Message::Binary(bytes)) => {
-                if let Some(link) = link.as_mut() {
-                    link.push_pcm(&bytes);
+                if let Some(live) = live.as_mut() {
+                    live.push_pcm(&bytes);
                 }
             }
             Ok(Message::Ping(payload)) => {
@@ -158,41 +214,159 @@ fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
             Err(_) => break,
         }
 
-        let Some(link) = link.as_mut() else {
+        let Some(live) = live.as_mut() else {
             if started.elapsed() > Duration::from_secs(10) {
                 return;
             }
             continue;
         };
-        if let Some(detail) = link.poll(vocoder, socket) {
+        if let Some(detail) = live.poll(vocoder, socket) {
+            println!(
+                "session {} -> {}:{} ended: {detail}",
+                live.dmr_id, live.host, live.port
+            );
             send_status(socket, "fail", detail);
-            link.disconnect();
+            live.disconnect();
             return;
         }
+        let transmitting = live.is_transmitting();
+        if transmitting != tx_polling {
+            tx_polling = transmitting;
+            let timeout = if transmitting { TX_POLL } else { SOCKET_POLL };
+            let _ = socket.get_ref().set_read_timeout(Some(timeout));
+        }
     }
-    if let Some(link) = link.as_mut() {
-        link.disconnect();
+    if let Some(live) = live.as_mut() {
+        live.disconnect();
     }
 }
 
-fn on_text(link: &mut Link, text: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return;
-    };
-    match value.get("op").and_then(|item| item.as_str()) {
-        Some("ptt") => {
-            let down = value.get("down").and_then(|item| item.as_bool()).unwrap_or(false);
-            link.set_ptt(down);
+struct Live {
+    kind: Kind,
+    dmr_id: u32,
+    host: String,
+    port: u16,
+    aprs_cfg: Option<aprs::Config>,
+    aprs: Option<aprs::Handle>,
+    aprs_started: bool,
+}
+
+enum Kind {
+    Homebrew(Link),
+    Odtp(odtp::Link),
+}
+
+impl Live {
+    fn is_transmitting(&self) -> bool {
+        match &self.kind {
+            Kind::Homebrew(link) => link.keyed || link.burst.is_some(),
+            Kind::Odtp(link) => link.is_transmitting(),
         }
-        Some("tune") => {
-            if let Some(dst) = value.get("dst").and_then(|item| item.as_u64()) {
-                link.call.dst = dst as u32;
-            }
-            if let Some(private_call) = value.get("private").and_then(|item| item.as_bool()) {
-                link.call.private_call = private_call;
+    }
+
+    fn connect(open: Open) -> Result<Self, &'static str> {
+        let dmr_id = open.dmr_id;
+        let host = open.host.clone();
+        let port = open.port;
+        let kind = match open.wire {
+            Wire::Homebrew => Kind::Homebrew(Link::connect(&open)?),
+            Wire::Odtp => Kind::Odtp(odtp::Link::connect(&odtp::Open {
+                host: open.host.clone(),
+                port: open.port,
+                dmr_id: open.dmr_id,
+                callsign: open.callsign.clone(),
+                password: open.password.clone(),
+                dst: open.dst,
+                private_call: open.private_call,
+            })?),
+        };
+        Ok(Self {
+            kind,
+            dmr_id,
+            host,
+            port,
+            aprs_cfg: open.aprs,
+            aprs: None,
+            aprs_started: false,
+        })
+    }
+
+    fn on_text(&mut self, text: &str) -> Option<serde_json::Value> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            if value.get("op").and_then(|item| item.as_str()) == Some("aprs") {
+                return self.on_aprs(&value);
             }
         }
-        _ => {}
+        match &mut self.kind {
+            Kind::Homebrew(link) => link.on_text(text),
+            Kind::Odtp(link) => link.on_text(text),
+        }
+    }
+
+    fn on_aprs(&mut self, value: &serde_json::Value) -> Option<serde_json::Value> {
+        let to = value
+            .get("to")
+            .and_then(|item| item.as_str())
+            .unwrap_or("")
+            .to_string();
+        let text = value
+            .get("text")
+            .and_then(|item| item.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(aprs) = self.aprs.as_ref() {
+            aprs.send_message(to, text);
+            None
+        } else {
+            Some(serde_json::json!({"op":"aprs","state":"message","ok":false,"detail":"offline"}))
+        }
+    }
+
+    fn push_pcm(&mut self, bytes: &[u8]) {
+        match &mut self.kind {
+            Kind::Homebrew(link) => link.push_pcm(bytes),
+            Kind::Odtp(link) => link.push_pcm(bytes),
+        }
+    }
+
+    fn poll(
+        &mut self,
+        vocoder: &Vocoder,
+        socket: &mut WebSocket<TcpStream>,
+    ) -> Option<&'static str> {
+        let detail = match &mut self.kind {
+            Kind::Homebrew(link) => link.poll(vocoder, socket),
+            Kind::Odtp(link) => link.poll(vocoder, socket),
+        };
+        if detail.is_some() {
+            return detail;
+        }
+        let online = match &self.kind {
+            Kind::Homebrew(link) => link.is_online(),
+            Kind::Odtp(link) => link.is_online(),
+        };
+        if online && !self.aprs_started {
+            self.aprs_started = true;
+            if let Some(cfg) = self.aprs_cfg.take() {
+                self.aprs = Some(aprs::Handle::start(cfg));
+            }
+        }
+        if let Some(aprs) = self.aprs.as_ref() {
+            while let Some(event) = aprs.poll() {
+                send_json(socket, &event);
+            }
+        }
+        None
+    }
+
+    fn disconnect(&mut self) {
+        if let Some(aprs) = self.aprs.take() {
+            drop(aprs);
+        }
+        match &mut self.kind {
+            Kind::Homebrew(link) => link.disconnect(),
+            Kind::Odtp(link) => link.disconnect(),
+        }
     }
 }
 
@@ -229,6 +403,7 @@ impl Link {
             password: open.password.clone(),
             tx: Tx::default(),
             keyed: false,
+            ending: false,
             pcm: VecDeque::new(),
             pending: None,
             ambe: VecDeque::new(),
@@ -237,8 +412,74 @@ impl Link {
             last_master: now,
             deadline: now + LOGIN_WAIT,
             playing: None,
-            needs_reset: false,
+            voice_open: false,
+            lat: open.lat,
+            lon: open.lon,
+            burst: None,
+            queued_open: None,
+            scan_dst: None,
         })
+    }
+
+    fn is_online(&self) -> bool {
+        matches!(self.phase, Phase::Online)
+    }
+
+    fn on_text(&mut self, text: &str) -> Option<serde_json::Value> {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            return None;
+        };
+        match value.get("op").and_then(|item| item.as_str()) {
+            Some("ptt") => {
+                let down = value
+                    .get("down")
+                    .and_then(|item| item.as_bool())
+                    .unwrap_or(false);
+                self.set_ptt(down);
+                None
+            }
+            Some("tune") => {
+                if let Some(dst) = value.get("dst").and_then(|item| item.as_u64()) {
+                    self.call.dst = dst as u32;
+                }
+                if let Some(private_call) = value.get("private").and_then(|item| item.as_bool()) {
+                    self.call.private_call = private_call;
+                }
+                None
+            }
+            Some("scan") => {
+                self.scan_dst = value["dst"]
+                    .as_u64()
+                    .and_then(|dst| u32::try_from(dst).ok())
+                    .filter(|dst| (1..=0xFF_FFFF).contains(dst));
+                None
+            }
+            Some("burst") => {
+                let dst = value.get("dst").and_then(|item| item.as_u64()).unwrap_or(0) as u32;
+                let private_call = value
+                    .get("private")
+                    .and_then(|item| item.as_bool())
+                    .unwrap_or(false);
+                let why = value
+                    .get("why")
+                    .and_then(|item| item.as_str())
+                    .unwrap_or("");
+                let valid = (1..=0xFF_FFFF).contains(&dst);
+                let ok = if valid
+                    && why == "open"
+                    && !private_call
+                    && self.burst.is_some()
+                    && !self.keyed
+                {
+                    self.queued_open = Some(dst);
+                    true
+                } else {
+                    valid && self.start_burst(dst, private_call)
+                };
+                Some(serde_json::json!({"op":"burst","ok":ok,"dst":dst,"why":why}))
+            }
+            _ => None,
+        }
     }
 
     fn poll(
@@ -266,7 +507,8 @@ impl Link {
         if matches!(self.phase, Phase::Online) && self.last_master.elapsed() > MASTER_WAIT {
             return Some("timeout");
         }
-        if matches!(self.phase, Phase::Online) && self.last_ping.elapsed() >= Duration::from_secs(5) {
+        if matches!(self.phase, Phase::Online) && self.last_ping.elapsed() >= Duration::from_secs(5)
+        {
             let mut ping = Vec::with_capacity(11);
             ping.extend_from_slice(b"RPTPING");
             ping.extend_from_slice(&self.call.repeater.to_be_bytes());
@@ -287,7 +529,7 @@ impl Link {
         socket: &mut WebSocket<TcpStream>,
     ) -> Option<&'static str> {
         if starts(buf, b"MSTNAK") || starts(buf, b"MSTCL") {
-            return Some("rejected");
+            return Some(self.phase.rejection_detail());
         }
         if starts(buf, b"RPTACK") {
             return self.on_ack(buf, socket);
@@ -302,7 +544,7 @@ impl Link {
         match self.phase {
             Phase::Salt => {
                 if buf.len() < 10 {
-                    return Some("rejected");
+                    return Some("invalid_challenge");
                 }
                 let mut packet = [0u8; 40];
                 packet[..4].copy_from_slice(b"RPTK");
@@ -317,7 +559,7 @@ impl Link {
                 self.phase = Phase::Auth;
             }
             Phase::Auth => {
-                let packet = config_packet(self.call.repeater, &self.callsign);
+                let packet = config_packet(self.call.repeater, &self.callsign, self.lat, self.lon);
                 if self.udp.send(&packet).is_err() {
                     return Some("network");
                 }
@@ -342,7 +584,10 @@ impl Link {
                 stream,
                 ambe,
             } => {
-                if src == self.call.src {
+                if src == self.call.src
+                    || self.keyed
+                    || self.scan_dst.is_some_and(|wanted| wanted != dst)
+                {
                     return;
                 }
                 let fresh = self
@@ -413,27 +658,26 @@ impl Link {
         if !matches!(self.phase, Phase::Online) {
             return;
         }
-        if down && !self.keyed {
+        if down && self.keyed {
+            self.ending = false;
+            return;
+        }
+        if down {
+            self.cancel_burst();
+            self.scan_dst = None;
             self.keyed = true;
             self.pcm.clear();
             self.pending = None;
             self.ambe.clear();
             self.tx = Tx::default();
-            self.needs_reset = true;
-            let header = self.tx.header(&self.call);
-            let _ = self.udp.send(&header);
-            self.last_voice = Instant::now();
-        } else if !down && self.keyed {
-            let end = self.tx.terminator(&self.call);
-            let _ = self.udp.send(&end);
-            self.keyed = false;
-            self.ambe.clear();
-            self.pcm.clear();
+            self.voice_open = false;
+        } else if self.keyed {
+            self.ending = true;
         }
     }
 
     fn push_pcm(&mut self, bytes: &[u8]) {
-        if !self.keyed {
+        if !self.keyed || self.ending {
             return;
         }
         let mut rest = bytes;
@@ -454,15 +698,49 @@ impl Link {
     }
 
     fn pace(&mut self, vocoder: &Vocoder) {
-        if !self.keyed || self.last_voice.elapsed() < PACE {
+        if self.burst.is_some() && !self.keyed {
+            self.service_burst(vocoder);
             return;
         }
-        if self.needs_reset {
-            vocoder.reset();
-            self.needs_reset = false;
+        if !self.keyed {
+            return;
         }
+        if !self.voice_open {
+            if self.ending && self.pcm.is_empty() {
+                self.keyed = false;
+                self.ending = false;
+                return;
+            }
+            if !self.ending && self.pcm.len() < TX_PREFILL {
+                return;
+            }
+            vocoder.reset();
+            self.voice_open = true;
+            let header = self.tx.header(&self.call);
+            let _ = self.udp.send(&header);
+            self.last_voice = Instant::now();
+            return;
+        }
+        if self.last_voice.elapsed() < PACE {
+            return;
+        }
+        if self.ending && self.pcm.is_empty() {
+            let end = self.tx.terminator(&self.call);
+            let _ = self.udp.send(&end);
+            self.keyed = false;
+            self.ending = false;
+            self.voice_open = false;
+            self.pending = None;
+            return;
+        }
+        // Retain a partial burst when the microphone is late. Pad only on release.
+        let consume_pcm = self.ending || self.pcm.len() >= BURST_SAMPLES;
         while self.ambe.len() < 27 {
-            let frame = self.take_pcm();
+            let frame = if consume_pcm {
+                self.take_pcm()
+            } else {
+                [0; 160]
+            };
             match vocoder.encode(&frame) {
                 Ok(word) => self.ambe.extend(word),
                 Err(_) => self.ambe.extend([0u8; 9]),
@@ -474,7 +752,8 @@ impl Link {
         }
         let packet = self.tx.voice(&self.call, &word);
         let _ = self.udp.send(&packet);
-        self.last_voice = Instant::now();
+        // Correct minor drift without bunching multiple bursts after a late wake-up.
+        self.last_voice = (self.last_voice + PACE).max(Instant::now() - Duration::from_millis(5));
     }
 
     fn take_pcm(&mut self) -> [i16; 160] {
@@ -485,8 +764,101 @@ impl Link {
         frame
     }
 
+    fn start_burst(&mut self, dst: u32, private_call: bool) -> bool {
+        if !matches!(self.phase, Phase::Online) || self.keyed || self.burst.is_some() {
+            return false;
+        }
+        let call = Call {
+            dst,
+            private_call,
+            src: self.call.src,
+            repeater: self.call.repeater,
+            slot: self.call.slot,
+            cc: self.call.cc,
+        };
+        let mut tx = Tx::default();
+        let header = tx.header(&call);
+        if self.udp.send(&header).is_err() {
+            return false;
+        }
+        self.burst = Some(Burst {
+            dst,
+            private_call,
+            tx,
+            phase: 1,
+            due: Instant::now() + PACE,
+            arm_reset: true,
+        });
+        true
+    }
+
+    fn service_burst(&mut self, vocoder: &Vocoder) {
+        let phase = match self.burst.as_ref() {
+            Some(burst) if Instant::now() >= burst.due => burst.phase,
+            _ => return,
+        };
+        let call = Call {
+            dst: self.burst.as_ref().unwrap().dst,
+            private_call: self.burst.as_ref().unwrap().private_call,
+            src: self.call.src,
+            repeater: self.call.repeater,
+            slot: self.call.slot,
+            cc: self.call.cc,
+        };
+        if phase < 3 {
+            if self.burst.as_ref().is_some_and(|burst| burst.arm_reset) {
+                vocoder.reset();
+                if let Some(burst) = self.burst.as_mut() {
+                    burst.arm_reset = false;
+                }
+            }
+            let mut word = [0u8; 27];
+            for index in 0..3 {
+                let frame = [0i16; 160];
+                let encoded = vocoder.encode(&frame).unwrap_or([0u8; 9]);
+                word[index * 9..index * 9 + 9].copy_from_slice(&encoded);
+            }
+            let packet = {
+                let burst = self.burst.as_mut().unwrap();
+                let voice = burst.tx.voice(&call, &word);
+                burst.phase = burst.phase.saturating_add(1);
+                burst.due = Instant::now() + PACE;
+                voice
+            };
+            let _ = self.udp.send(&packet);
+            return;
+        }
+        let end = {
+            let burst = self.burst.as_mut().unwrap();
+            burst.tx.terminator(&call)
+        };
+        self.burst = None;
+        let _ = self.udp.send(&end);
+        if let Some(dst) = self.queued_open.take() {
+            self.start_burst(dst, false);
+        }
+    }
+
+    fn cancel_burst(&mut self) {
+        self.queued_open = None;
+        let Some(mut burst) = self.burst.take() else {
+            return;
+        };
+        let call = Call {
+            dst: burst.dst,
+            private_call: burst.private_call,
+            src: self.call.src,
+            repeater: self.call.repeater,
+            slot: self.call.slot,
+            cc: self.call.cc,
+        };
+        let end = burst.tx.terminator(&call);
+        let _ = self.udp.send(&end);
+    }
+
     fn disconnect(&mut self) {
-        if self.keyed {
+        self.cancel_burst();
+        if self.voice_open {
             let end = self.tx.terminator(&self.call);
             let _ = self.udp.send(&end);
             self.keyed = false;
@@ -498,15 +870,15 @@ impl Link {
     }
 }
 
-fn config_packet(repeater: u32, callsign: &str) -> Vec<u8> {
+fn config_packet(repeater: u32, callsign: &str, lat: f64, lon: f64) -> Vec<u8> {
     let mut body = String::with_capacity(294);
     body.push_str(&fit(&callsign.to_ascii_uppercase(), 8));
     body.push_str(&format!(
         "{:09}{:09}{:02}{:02}",
         433_000_000, 433_000_000, 1, 1
     ));
-    body.push_str("0.000000");
-    body.push_str(" 0.000000");
+    body.push_str(&fixed_coord(lat, 8));
+    body.push_str(&fixed_coord(lon, 9));
     body.push_str("000");
     body.push_str(&fit("Callslot", 20));
     body.push_str(&fit("Homebrew", 19));
@@ -520,6 +892,21 @@ fn config_packet(repeater: u32, callsign: &str) -> Vec<u8> {
     packet.extend_from_slice(&repeater.to_be_bytes());
     packet.extend_from_slice(body.as_bytes());
     packet
+}
+
+fn fixed_coord(value: f64, width: usize) -> String {
+    let value = if value.is_finite() { value } else { 0.0 };
+    let mut prec = 6usize;
+    let mut text = format!("{value:.prec$}");
+    while text.len() > width && prec > 0 {
+        prec -= 1;
+        text = format!("{value:.prec$}");
+    }
+    if text.len() > width {
+        text.chars().take(width).collect()
+    } else {
+        format!("{text:>width$}")
+    }
 }
 
 fn fit(text: &str, width: usize) -> String {
@@ -536,21 +923,70 @@ fn fit(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::Phase;
     use super::{config_packet, host_allowed, parse_open, public_peer, routable, split_endpoint};
+    use crate::geo;
     use std::net::{IpAddr, SocketAddr};
 
     #[test]
+    fn login_rejection_reports_the_stage() {
+        assert_eq!(Phase::Salt.rejection_detail(), "rejected_id");
+        assert_eq!(Phase::Auth.rejection_detail(), "rejected_auth");
+        assert_eq!(Phase::Config.rejection_detail(), "rejected_config");
+        assert_eq!(Phase::Online.rejection_detail(), "closed");
+    }
+
+    #[test]
     fn repeater_config_is_302_bytes() {
-        let packet = config_packet(2_220_001, "IU1TEST");
+        let packet = config_packet(2_220_001, "IU1TEST", 0.0, 0.0);
         assert_eq!(packet.len(), 302);
         assert_eq!(&packet[..4], b"RPTC");
         assert!(packet[8..].windows(7).any(|window| window == b"IU1TEST"));
+        let body = String::from_utf8_lossy(&packet[8..]);
+        assert!(body.contains("0.000000"));
+        assert!(body.contains(" 0.000000"));
+    }
+
+    #[test]
+    fn repeater_config_uses_the_locator_centre() {
+        let (lat, lon) = geo::locator_center("JN45").unwrap();
+        let packet = config_packet(2_220_001, "IU1TEST", lat, lon);
+        assert_eq!(packet.len(), 302);
+        let body = String::from_utf8_lossy(&packet[8..]);
+        assert!(body.contains("45.50000"), "{body}");
+        assert!(body.contains(" 9.000000"), "{body}");
+    }
+
+    #[test]
+    fn unlink_burst_is_a_dmrd_to_tg_4000() {
+        let call = crate::dmr::Call {
+            src: 2_220_001,
+            dst: 4000,
+            repeater: 2_220_001,
+            slot: 2,
+            cc: 1,
+            private_call: false,
+        };
+        let mut tx = crate::dmr::Tx::default();
+        let header = tx.header(&call);
+        let voice = tx.voice(&call, &[0u8; 27]);
+        let end = tx.terminator(&call);
+        for packet in [&header, &voice, &end] {
+            assert_eq!(&packet[..4], b"DMRD");
+            assert_eq!(
+                u32::from_be_bytes([0, packet[8], packet[9], packet[10]]),
+                4000
+            );
+        }
+        assert_ne!(header[15] & 0x20, 0);
+        assert_eq!(end[15] & 0x0F, 2);
     }
 
     #[test]
     fn only_known_master_names_are_accepted() {
-        assert!(host_allowed("2221.master.brandmeister.network"));
+        assert!(host_allowed("2222.master.brandmeister.network"));
         assert!(host_allowed("tgif.network"));
+        assert!(host_allowed("ipsc2-dl-hotspot.xreflector.net"));
         assert!(host_allowed("44.135.169.1"));
         assert!(!host_allowed("127.0.0.1"));
         assert!(!host_allowed("10.1.1.1"));
@@ -581,10 +1017,7 @@ mod tests {
         assert_eq!(open.port, 62030);
         assert!(!open.host.contains(':'));
 
-        let open = parse_open(
-            r#"{"op":"open","host":"44.135.169.1:62030","dmr_id":0}"#,
-        )
-        .unwrap();
+        let open = parse_open(r#"{"op":"open","host":"44.135.169.1:62030","dmr_id":0}"#).unwrap();
         assert_eq!(open.host, "44.135.169.1");
         assert_eq!(open.port, 62030);
         assert!(host_allowed(&open.host));
@@ -617,16 +1050,16 @@ fn split_endpoint(host: &str, port: u16) -> (String, u16) {
     (host.to_string(), port)
 }
 
-fn host_allowed(host: &str) -> bool {
+pub(crate) fn host_allowed(host: &str) -> bool {
     let Some(host) = normalize_host(host) else {
         return false;
     };
     if host.parse::<IpAddr>().is_ok() {
         return literal_ip(&host).is_some();
     }
-    master_suffixes().iter().any(|suffix| {
-        host == suffix.as_str() || host.ends_with(&format!(".{suffix}"))
-    })
+    master_suffixes()
+        .iter()
+        .any(|suffix| host == suffix.as_str() || host.ends_with(&format!(".{suffix}")))
 }
 
 fn normalize_host(host: &str) -> Option<String> {
@@ -649,7 +1082,9 @@ fn normalize_host(host: &str) -> Option<String> {
 
 fn master_suffixes() -> Vec<String> {
     std::env::var("CALLSLOT_MASTERS")
-        .unwrap_or_else(|_| "brandmeister.network,tgif.network,ipsc2.net,opendmr.net".to_string())
+        .unwrap_or_else(|_| {
+            "brandmeister.network,tgif.network,ipsc2.net,opendmr.net,xreflector.net".to_string()
+        })
         .split(',')
         .map(|item| item.trim().trim_start_matches('.').to_ascii_lowercase())
         .filter(|item| !item.is_empty())
@@ -665,7 +1100,7 @@ fn literal_ip(host: &str) -> Option<IpAddr> {
     routable(ip).then_some(ip)
 }
 
-fn public_peer(host: &str, port: u16) -> Option<SocketAddr> {
+pub(crate) fn public_peer(host: &str, port: u16) -> Option<SocketAddr> {
     let host = normalize_host(host)?;
     if host.parse::<IpAddr>().is_ok() {
         return literal_ip(&host).map(|ip| SocketAddr::new(ip, port));
@@ -676,7 +1111,7 @@ fn public_peer(host: &str, port: u16) -> Option<SocketAddr> {
         .find(|addr| routable(addr.ip()))
 }
 
-fn routable(ip: IpAddr) -> bool {
+pub(crate) fn routable(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -717,16 +1152,69 @@ fn parse_open(text: &str) -> Option<Open> {
         return None;
     }
     let host = value.get("host").and_then(|item| item.as_str())?.trim();
-    let port = value.get("port").and_then(|item| item.as_u64()).unwrap_or(62030);
+    let port = value
+        .get("port")
+        .and_then(|item| item.as_u64())
+        .unwrap_or(62030);
     if !(1..=65535).contains(&port) {
         return None;
     }
     let (host, port) = split_endpoint(host, port as u16);
+    let locator = value
+        .get("locator")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let (lat, lon) = geo::locator_center(locator).unwrap_or((0.0, 0.0));
+    let wire = if value.get("proto").and_then(|item| item.as_str()) == Some("odtp") {
+        Wire::Odtp
+    } else {
+        Wire::Homebrew
+    };
+    let aprs = value
+        .get("aprs")
+        .filter(|item| {
+            item.get("on")
+                .and_then(|flag| flag.as_bool())
+                .unwrap_or(false)
+        })
+        .and_then(|item| {
+            let minutes = item
+                .get("minutes")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(5);
+            aprs::Config::new(
+                item.get("callsign")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(""),
+                item.get("ssid")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(0) as i8,
+                item.get("passcode")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(""),
+                item.get("comment")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(""),
+                item.get("icon")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("mic"),
+                lat,
+                lon,
+                Duration::from_secs(minutes.clamp(1, 60) * 60),
+            )
+        });
     Some(Open {
+        wire,
         host,
         port,
+        lat,
+        lon,
+        aprs,
         dmr_id: value.get("dmr_id").and_then(|item| item.as_u64())? as u32,
-        essid: value.get("essid").and_then(|item| item.as_u64()).unwrap_or(0) as u8,
+        essid: value
+            .get("essid")
+            .and_then(|item| item.as_u64())
+            .unwrap_or(0) as u8,
         password: value
             .get("password")
             .and_then(|item| item.as_str())
@@ -737,8 +1225,14 @@ fn parse_open(text: &str) -> Option<Open> {
             .and_then(|item| item.as_str())
             .unwrap_or("N0CALL")
             .to_string(),
-        dst: value.get("dst").and_then(|item| item.as_u64()).unwrap_or(91) as u32,
-        slot: value.get("slot").and_then(|item| item.as_u64()).unwrap_or(2) as u8,
+        dst: value
+            .get("dst")
+            .and_then(|item| item.as_u64())
+            .unwrap_or(91) as u32,
+        slot: value
+            .get("slot")
+            .and_then(|item| item.as_u64())
+            .unwrap_or(2) as u8,
         cc: value.get("cc").and_then(|item| item.as_u64()).unwrap_or(1) as u8,
         private_call: value
             .get("private")
@@ -747,14 +1241,14 @@ fn parse_open(text: &str) -> Option<Open> {
     })
 }
 
-fn send_status(socket: &mut WebSocket<TcpStream>, state: &str, detail: &str) {
+pub(crate) fn send_status(socket: &mut WebSocket<TcpStream>, state: &str, detail: &str) {
     send_json(
         socket,
         &serde_json::json!({ "op": "status", "state": state, "detail": detail }),
     );
 }
 
-fn send_json(socket: &mut WebSocket<TcpStream>, value: &serde_json::Value) {
+pub(crate) fn send_json(socket: &mut WebSocket<TcpStream>, value: &serde_json::Value) {
     if let Ok(text) = serde_json::to_string(value) {
         let _ = socket.send(Message::Text(text));
     }

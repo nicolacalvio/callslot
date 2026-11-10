@@ -99,6 +99,52 @@
         try { return await file.text(); }
         catch (e) { return "ERR:" + (e && e.message ? e.message : "read"); }
       };
+      var dmrDirectory = null;
+      function parseDmrDirectory(text) {
+        var rows = new Map();
+        for (var line of text.split(/\r?\n/)) {
+          var match = /^(\d{6,7})\s+([a-z0-9/-]{3,10})(?=\s|$)/i.exec(line.trim());
+          if (match) rows.set(Number(match[1]), match[2].toUpperCase());
+        }
+        return rows;
+      }
+      function directoryFile(text) {
+        return new Promise(function (resolve, reject) {
+          var open = indexedDB.open("callslot.directory", 1);
+          open.onupgradeneeded = function () { open.result.createObjectStore("files"); };
+          open.onerror = function () { reject(open.error); };
+          open.onsuccess = function () {
+            var db = open.result;
+            var write = text !== undefined;
+            var tx = db.transaction("files", write ? "readwrite" : "readonly");
+            var store = tx.objectStore("files");
+            var request = write ? store.put(text, "dmrids") : store.get("dmrids");
+            tx.oncomplete = function () { db.close(); resolve(request.result); };
+            tx.onabort = function () { db.close(); reject(tx.error); };
+          };
+        });
+      }
+      window.callslotImportDmrIds = async function (file) {
+        try {
+          if (file.size > 20 * 1024 * 1024) return "ERR:File exceeds 20 MB";
+          var text = await file.text();
+          var rows = parseDmrDirectory(text);
+          if (!rows.size) return "ERR:No DMR IDs found";
+          await directoryFile(text);
+          dmrDirectory = Promise.resolve(rows);
+          return String(rows.size);
+        } catch (e) {
+          return "ERR:" + (e && e.message ? e.message : "directory");
+        }
+      };
+      window.callslotLookupDmrId = async function (id) {
+        if (!dmrDirectory) {
+          dmrDirectory = directoryFile().then(function (text) {
+            return parseDmrDirectory(text || "");
+          }).catch(function () { return new Map(); });
+        }
+        return (await dmrDirectory).get(id) || "";
+      };
     })();
   </script>
   <script>
@@ -116,11 +162,11 @@
         micNode: null,
         micGain: null,
         pending: [],
+        micRequest: 0,
         frac: 0,
         play: [],
         playFrac: 0,
-        playNode: null,
-        playGain: null
+        playNode: null
       };
       function emit(msg) {
         window.dispatchEvent(new CustomEvent("callslot-air", { detail: JSON.stringify(msg) }));
@@ -129,19 +175,18 @@
         var AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return null;
         if (!window.__callslotAudio) window.__callslotAudio = new AC();
-        if (window.__callslotAudio.state === "suspended") window.__callslotAudio.resume();
+        if (window.__callslotAudio.state === "suspended") {
+          window.__callslotAudio.resume().catch(function () {});
+        }
         return window.__callslotAudio;
       }
       function db(value) {
         return Math.pow(10, (Number(value) || 0) / 20);
       }
       function startPlayback() {
-        if (air.playNode) return;
         var c = ac();
-        if (!c) return;
+        if (!c || air.playNode) return;
         var node = c.createScriptProcessor(2048, 1, 1);
-        var mute = c.createGain();
-        mute.gain.value = 0;
         node.onaudioprocess = function (e) {
           var output = e.outputBuffer.getChannelData(0);
           var step = 8000 / c.sampleRate;
@@ -165,10 +210,8 @@
           if (air.play.length > 8000) air.play.splice(0, air.play.length - 1600);
           air.playFrac = pos < 0 ? 0 : pos;
         };
-        node.connect(mute);
-        mute.connect(c.destination);
+        node.connect(c.destination);
         air.playNode = node;
-        air.playGain = mute;
       }
       function enqueue(buffer) {
         var view = new DataView(buffer);
@@ -177,6 +220,7 @@
         }
       }
       function stopMic() {
+        air.micRequest++;
         if (air.mic) {
           air.mic.getTracks().forEach(function (track) { track.stop(); });
           air.mic = null;
@@ -190,10 +234,11 @@
       function startMic() {
         var c = ac();
         if (!c || air.mic) return;
+        var request = ++air.micRequest;
         navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
         }).then(function (stream) {
-          if (!air.ptt) {
+          if (!air.ptt || request !== air.micRequest) {
             stream.getTracks().forEach(function (track) { track.stop(); });
             return;
           }
@@ -219,20 +264,24 @@
               pos += step;
             }
             air.frac = pos - input.length;
-            while (air.pending.length >= 160) {
-              var frame = air.pending.splice(0, 160);
-              var buf = new ArrayBuffer(320);
-              var view = new DataView(buf);
-              for (var i = 0; i < 160; i++) view.setInt16(i * 2, frame[i], true);
-              try { air.ws.send(buf); } catch (err) {}
-            }
+            sendMicFrames(false);
           };
           air.micSource.connect(air.micNode);
           air.micNode.connect(air.micGain);
           air.micGain.connect(c.destination);
         }).catch(function () {
-          emit({ op: "mic", ok: false });
+          if (request === air.micRequest) emit({ op: "mic", ok: false });
         });
+      }
+      function sendMicFrames(flush) {
+        if (!air.ws || air.ws.readyState !== WebSocket.OPEN) return;
+        while (air.pending.length >= 160 || (flush && air.pending.length)) {
+          var frame = air.pending.splice(0, 160);
+          var buffer = new ArrayBuffer(frame.length * 2);
+          var view = new DataView(buffer);
+          frame.forEach(function (sample, index) { view.setInt16(index * 2, sample, true); });
+          try { air.ws.send(buffer); } catch (err) { break; }
+        }
       }
       function bridgeUrl() {
         var host = location.hostname;
@@ -266,6 +315,7 @@
           air.rxDb = cfg.rx_db || 0;
           air.txDb = cfg.tx_db || 0;
           air.muted = !!cfg.muted;
+          startPlayback();
           air.settle = function (reason) {
             if (mine !== air.generation) return;
             air.settle = null;
@@ -293,7 +343,6 @@
             else reject(detail || "closed");
           }
           ws.onopen = function () {
-            startPlayback();
             try { ws.send(json); } catch (e) { finish(false, "bridge"); }
           };
           ws.onerror = function () {
@@ -312,6 +361,13 @@
             var msg;
             try { msg = JSON.parse(ev.data); } catch (e) { return; }
             emit(msg);
+            if (msg.op === "rx" && msg.active && msg.src && !msg.callsign) {
+              window.callslotLookupDmrId(msg.src).then(function (callsign) {
+                if (callsign && mine === air.generation) {
+                  emit({ op: "caller", src: msg.src, callsign: callsign });
+                }
+              });
+            }
             if (msg.op === "status" && msg.state === "online") finish(true);
             else if (msg.op === "status" && msg.state === "fail") finish(false, msg.detail || "fail");
           };
@@ -335,11 +391,17 @@
         }
       };
       window.callslotAirPtt = function (down) {
+        if (!down && air.ptt) sendMicFrames(true);
         air.ptt = !!down;
         if (air.ptt) startMic();
         else stopMic();
         if (air.ws && air.ws.readyState === 1) {
           try { air.ws.send(JSON.stringify({ op: "ptt", down: air.ptt })); } catch (e) {}
+        }
+      };
+      window.callslotAirControl = function (json) {
+        if (air.ws && air.ws.readyState === WebSocket.OPEN) {
+          air.ws.send(json);
         }
       };
       window.callslotAirTune = function (dst, priv) {
@@ -353,6 +415,7 @@
       };
       window.callslotAirMute = function (muted) {
         air.muted = !!muted;
+        if (!air.muted && air.ws) startPlayback();
       };
     })();
   </script>

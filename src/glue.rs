@@ -33,6 +33,12 @@ extern "C" {
     #[wasm_bindgen(js_namespace = window, js_name = callslotReadFile)]
     fn callslot_read_file(file: &web_sys::File) -> js_sys::Promise;
 
+    #[wasm_bindgen(js_namespace = window, js_name = callslotImportDmrIds)]
+    fn callslot_import_dmr_ids(file: &web_sys::File) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = window, js_name = callslotAirControl)]
+    fn callslot_air_control(json: &str);
+
     #[wasm_bindgen(js_namespace = window, js_name = callslotAirOpen)]
     fn callslot_air_open(json: &str) -> js_sys::Promise;
 
@@ -125,6 +131,13 @@ pub async fn read_file(file: &web_sys::File) -> Result<String, String> {
     promise_string(callslot_read_file(file)).await
 }
 
+pub async fn import_dmr_ids(file: &web_sys::File) -> Result<usize, String> {
+    promise_string(callslot_import_dmr_ids(file))
+        .await?
+        .parse()
+        .map_err(|_| "DMRIDs.dat".into())
+}
+
 pub async fn air_open(json: &str) -> Result<(), String> {
     JsFuture::from(callslot_air_open(json))
         .await
@@ -150,4 +163,8 @@ pub fn air_gain(rx_db: i32, tx_db: i32) {
 
 pub fn air_mute(muted: bool) {
     callslot_air_mute(muted);
+}
+
+pub fn air_control(value: serde_json::Value) {
+    callslot_air_control(&value.to_string());
 }

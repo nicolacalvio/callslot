@@ -45,11 +45,13 @@ pub fn view(state: &UseReducerHandle<State>, log_node: NodeRef) -> Html {
         Screen::DmrData => dmr_data(state, tr),
         Screen::Firmware => firmware(state, tr),
         Screen::About => about(state, tr),
+        Screen::Car => car(state, tr),
+        Screen::Map => aprs_map(state, tr),
     };
     html! {
         <div class={phone_class(state)}>
             <main>{page}</main>
-            {nav(state, tr)}
+            if state.top() != Screen::Car { {nav(state, tr)} }
             {dialog(state, tr)}
             {toast(state, tr)}
         </div>
@@ -142,6 +144,10 @@ fn note_text(tr: &T, note: &Note) -> String {
             "bridge" => tr.air_bridge.into(),
             "timeout" => tr.air_timeout.into(),
             "rejected" => tr.air_rejected.into(),
+            "rejected_id" => tr.air_rejected_id.into(),
+            "rejected_auth" => tr.air_rejected_auth.into(),
+            "rejected_config" => tr.air_rejected_config.into(),
+            "invalid_challenge" => tr.air_invalid_challenge.into(),
             "vocoder" => tr.air_vocoder.into(),
             "closed" => tr.air_closed.into(),
             "address" => tr.need_host.into(),
@@ -154,6 +160,13 @@ fn note_text(tr: &T, note: &Note) -> String {
         Note::EmptyDir => tr.empty_dir.into(),
         Note::ColKeep => tr.col_keep.into(),
         Note::NameNeeded => tr.name_needed.into(),
+        Note::AprsNeed => tr.aprs_need.into(),
+        Note::AprsOffline | Note::AprsDown => tr.aprs_offline.into(),
+        Note::AprsSent => tr.aprs_sent.into(),
+        Note::AprsInbox(from) => format!("APRS · {from}"),
+        Note::ScanNeed => tr.scan_need.into(),
+        Note::ScanLive => tr.scan_live.into(),
+        Note::BurstFail => tr.burst_fail.into(),
     }
 }
 
@@ -232,6 +245,12 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
                 {log_table(state, tr)}
             </div>
             {target_row(state, tr)}
+            <div class="row">
+                <button class="wide" onclick={fire(state, if state.air.scanning { Action::StopScan } else { Action::StartScan })}>
+                    {if state.air.scanning { format!("{} · TG {}", tr.stop_scan, state.air.scan_tg.unwrap_or_default()) } else { tr.scan.into() }}
+                </button>
+                <button class="wide" onclick={fire(state, Action::Goto(Screen::Car))}>{tr.car_mode}</button>
+            </div>
             <div class={if tx.is_some() { "meter tx" } else { "meter" }}>
                 {for (0..24).map(|i| html! { <span key={i} class={if i < state.air.meter as usize { "on" } else { "" }}></span> })}
             </div>
@@ -264,6 +283,16 @@ fn banner(
         .as_ref()
         .map(|t| t.number.to_string())
         .unwrap_or_else(|| "—".into());
+    let target_type = if state
+        .store
+        .target
+        .as_ref()
+        .is_some_and(|target| target.kind == TargetKind::Private)
+    {
+        "PC"
+    } else {
+        "TG"
+    };
     let (live, kicker, who, dur) = if let Some(started) = state.air.tx_started {
         let me = state.active();
         (
@@ -276,20 +305,28 @@ fn banner(
     } else if let Some(rx) = &state.air.rx {
         (
             true,
-            format!("{} · {}", tr.receiving, tr.exercise),
-            format!("{} — {}", rx.callsign, rx.name),
+            if rx.exercise {
+                format!("{} · {}", tr.receiving, tr.exercise)
+            } else {
+                tr.receiving.into()
+            },
+            heard_name(rx),
             fmt_dur(((now - rx.started_ms) / 1000.0).max(0.0) as u32),
         )
     } else if let Some(last) = &state.air.last {
         (
             false,
-            format!(
-                "{} · {} · {}",
-                tr.last_heard,
-                tr.exercise,
-                fmt_clock(last.started_ms)
-            ),
-            format!("{} — {}", last.callsign, last.name),
+            if last.exercise {
+                format!(
+                    "{} · {} · {}",
+                    tr.last_heard,
+                    tr.exercise,
+                    fmt_clock(last.started_ms)
+                )
+            } else {
+                format!("{} · {}", tr.last_heard, fmt_clock(last.started_ms))
+            },
+            heard_name(last),
             fmt_dur(state.air.last_dur),
         )
     } else if state.store.connected {
@@ -312,7 +349,7 @@ fn banner(
             <div>
                 <div class="hint">{kicker}</div>
                 <div class="who">{who}</div>
-                <div class="help">{format!("{target} · {profile} · {}", tr.local_session)}</div>
+                <div class="help">{if state.air.live { format!("{target_type} {target} · {profile}") } else { format!("{target} · {profile} · {}", tr.local_session) }}</div>
             </div>
             <div>
                 <button class="speaker" onclick={mute} aria-label={if muted { tr.unmute } else { tr.mute }}>
@@ -321,6 +358,48 @@ fn banner(
                 <div class="dur">{dur}</div>
             </div>
         </section>
+    }
+}
+
+fn heard_name(heard: &Heard) -> String {
+    [&heard.callsign, &heard.name, &heard.country]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn car(state: &UseReducerHandle<State>, tr: &T) -> Html {
+    let tx = state.air.tx_started.is_some();
+    let muted = state.store.settings.speaker_muted;
+    html! {
+        <section class={if state.car_dim { "car-mode dim" } else { "car-mode" }}>
+            <header class="top"><h1>{tr.car_mode}</h1></header>
+            {banner(state, tr, muted, fire(state, Action::Toggle(Toggle::Mute)))}
+            <button class={if tx { "ptt tx" } else { "ptt" }} disabled={!state.air.live} onclick={fire(state, Action::CarPtt)}>
+                {icon_mic()}<b>{"PTT"}</b><span>{if tx { tr.tap_to_stop } else { tr.tap_to_talk }}</span>
+            </button>
+            <button class="wide" aria-pressed={state.car_dim.to_string()} onclick={fire(state, Action::SetCarDim(!state.car_dim))}>{tr.car_dim}</button>
+            <button class="wide" onclick={fire(state, Action::LeaveCar)}>{tr.car_exit}</button>
+        </section>
+    }
+}
+
+fn aprs_map(state: &UseReducerHandle<State>, tr: &T) -> Html {
+    let locator = &state.store.settings.aprs_locator;
+    html! {
+        <>
+            {back_title(state, tr.aprs_map)}
+            if let Some((lat, lon)) = crate::geo::locator_center(locator) {
+                <section class="card">
+                    <b>{locator}</b><p>{format!("{lat:.5}, {lon:.5}")}</p>
+                    <a href={format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=10/{lat}/{lon}")} target="_blank" rel="noopener noreferrer">{tr.aprs_map_open}</a>
+                </section>
+            } else {
+                <p>{tr.aprs_locator_invalid}</p>
+            }
+        </>
     }
 }
 
@@ -341,7 +420,7 @@ fn log_table(state: &State, tr: &T) -> Html {
             {for state.store.log.iter().enumerate().map(|(i, row)| html! {
                 <div key={i} class="log-row" style={format!("grid-template-columns:{template}")}>
                     if cols.time { <span>{fmt_clock(row.at_ms)}</span> }
-                    if cols.callsign { <b class={if row.mine { "mine" } else { "other" }}>{format!("{} {}", row.callsign, row.name)}</b> }
+                    if cols.callsign { <b class={if row.mine { "mine" } else { "other" }}>{format!("{} {} {}", row.callsign, row.name, row.country)}</b> }
                     if cols.target { <span>{format!("▣ {}", row.target)}</span> }
                     if cols.dur { <span class="dur">{fmt_dur(row.dur_secs)}</span> }
                 </div>
@@ -449,7 +528,7 @@ fn profiles(state: &UseReducerHandle<State>, tr: &T) -> Html {
                         } else if state.air.opening && state.air.attempt == Some(id) {
                             <button class="wide" disabled=true>{tr.linking}</button>
                         } else {
-                            <button class="wide connect" onclick={start_link(state, id)}>{format!("⚡ {}", tr.connect)}</button>
+                            <button class="wide connect" disabled={state.air.live || state.air.opening} onclick={start_link(state, id)}>{format!("⚡ {}", tr.connect)}</button>
                         }
                         <div style="height:8px"></div>
                         <button class="wide" onclick={Callback::from(move |_| d_del.dispatch(Action::AskDelete(id)))}>{tr.delete_b}</button>
@@ -477,15 +556,25 @@ fn edit_profile(state: &UseReducerHandle<State>, tr: &T) -> Html {
             {text_field(state, tr.callsign, &draft.callsign, false, Field::Call)}
             <div class="pair">
                 {text_field(state, tr.dmr_id, &draft.dmr_id, false, Field::Id)}
-                {text_field(state, tr.essid, &draft.essid, false, Field::Essid)}
+                if !server.is_some_and(|server| server.proto == Proto::Odtp) {
+                    {text_field(state, tr.essid, &draft.essid, false, Field::Essid)}
+                }
             </div>
-            <p class="help">{tr.essid_help}</p>
+            if !server.is_some_and(|server| server.proto == Proto::Odtp) {
+                <p class="help">{tr.essid_help}</p>
+            }
             <button class="list-btn setting" onclick={fire(state, Action::Goto(Screen::PickServer))}>
                 <span class="mark blue">{icon_globe()}</span>
-                <span class="copy"><small>{tr.server}</small><b>{server.map(|s| server_name(tr, s)).unwrap_or_else(|| "—".into())}</b></span>
+                <span class="copy">
+                    <small>{tr.server}</small>
+                    <b>{server.map(|s| server_name(tr, s)).unwrap_or_else(|| "—".into())}</b>
+                    if let Some(server) = server {
+                        <small class="hint">{&server.address}</small>
+                    }
+                </span>
                 <span class="chev">{"›"}</span>
             </button>
-            if let Some(server) = server {
+            if let Some(server) = server.filter(|s| !s.is_preset()) {
                 {text_field(state, tr.address, &server.address, false, Field::Address(server.id))}
             }
             <div class="field">
@@ -524,6 +613,10 @@ enum Field {
     Address(u32),
     Url,
     Status,
+    AprsLocator,
+    AprsPass,
+    AprsTo,
+    AprsText,
     Query,
     Dial,
     ContactCall,
@@ -543,7 +636,7 @@ fn text_field(
         <div class={if search { "field search" } else { "field" }}>
             if !search { <label>{label}</label> }
             <input
-                type="text"
+                type={if matches!(field, Field::AprsPass) { "password" } else { "text" }}
                 placeholder={label.to_string()}
                 value={value.to_string()}
                 autocomplete="off"
@@ -567,6 +660,10 @@ fn draft_input(state: &UseReducerHandle<State>, field: Field) -> Callback<InputE
             Field::Address(id) => Action::EditServerAddress(id, value),
             Field::Url => Action::SetUrl(value),
             Field::Status => Action::SetAprsStatus(value),
+            Field::AprsLocator => Action::SetAprsLocator(value),
+            Field::AprsPass => Action::SetAprsPass(value),
+            Field::AprsTo => Action::SetAprsTo(value),
+            Field::AprsText => Action::SetAprsText(value),
             Field::Query => Action::SetQuery(value),
             Field::Dial => Action::SetDial(value),
             Field::ContactCall => Action::ContactCall(value),
@@ -580,21 +677,40 @@ fn draft_input(state: &UseReducerHandle<State>, field: Field) -> Callback<InputE
 
 fn pick_server(state: &UseReducerHandle<State>, tr: &T) -> Html {
     let current = state.draft.as_ref().map(|d| d.server_id);
+    let query = state.query.trim().to_lowercase();
+    let mut servers: Vec<_> = state
+        .store
+        .servers
+        .iter()
+        .filter(|server| {
+            server_name(tr, server).to_lowercase().contains(&query)
+                || server.address.to_lowercase().contains(&query)
+                || net_label(server.net).to_lowercase().contains(&query)
+        })
+        .collect();
+    servers.sort_by_key(|server| !state.store.starred_servers.contains(&server.id));
     html! {
         <>
             {back_title(state, tr.server)}
-            {for state.store.servers.iter().map(|server| {
+            {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
+            {for servers.into_iter().map(|server| {
                 let id = server.id;
-                let d = state.dispatcher();
+                let starred = state.store.starred_servers.contains(&id);
                 html! {
-                    <button class="srv-row" key={id} onclick={Callback::from(move |_| d.dispatch(Action::DraftServer(id)))}>
-                        <span class="grow">
-                            <b>{server_name(tr, server)}</b>
-                            <small class="hint">{if server.address.is_empty() { tr.local_session } else { server.address.as_str() }}</small>
-                        </span>
-                        <span class={net_class(server.net)}>{net_label(server.net)}</span>
-                        if current == Some(id) { <span class="check">{"✓"}</span> }
-                    </button>
+                    <div class="row" key={id}>
+                        <button class="srv-row grow" onclick={fire(state, Action::DraftServer(id))}>
+                            <span class="grow">
+                                <b>{server_name(tr, server)}</b>
+                                <small class="hint">{&server.address}</small>
+                                if server.proto == Proto::Odtp {
+                                    <small class="hint">{"Open DMR Terminal"}</small>
+                                }
+                            </span>
+                            <span class={net_class(server.net)}>{net_label(server.net)}</span>
+                            if current == Some(id) { <span class="check">{"✓"}</span> }
+                        </button>
+                        <button class="mini" aria-label={tr.favourite_server} aria-pressed={starred.to_string()} onclick={fire(state, Action::ToggleServerStar(id))}>{if starred { "★" } else { "☆" }}</button>
+                    </div>
                 }
             })}
         </>
@@ -865,6 +981,7 @@ fn network(state: &UseReducerHandle<State>, tr: &T) -> Html {
     html! {
         <>
             {back_title(state, tr.network)}
+            {toggle_row(state, tr.car_mode, tr.car_load, s.car_on_load, Toggle::CarLoad, "green")}
             <div class="kicker">{tr.connection}</div>
             {toggle_row(state, tr.auto_connect, tr.auto_connect_help, s.auto_connect, Toggle::AutoConnect, "green")}
             {toggle_row(state, tr.auto_reconnect, tr.auto_reconnect_help, s.auto_reconnect, Toggle::AutoReconnect, "blue")}
@@ -894,6 +1011,9 @@ fn aprs(state: &UseReducerHandle<State>, tr: &T) -> Html {
         <>
             {back_title(state, tr.aprs)}
             {toggle_row(state, tr.aprs_on, tr.aprs_help, s.aprs_on, Toggle::Aprs, "orange")}
+            {text_field(state, tr.aprs_locator, &s.aprs_locator, false, Field::AprsLocator)}
+            {text_field(state, tr.aprs_pass, &s.aprs_pass, false, Field::AprsPass)}
+            <button class="wide" onclick={fire(state, Action::Goto(Screen::Map))}>{tr.aprs_map}</button>
             <div class="kicker">{tr.station_icon}</div>
             <div class="icons">
                 {icon_choice(state, tr.icon_mic, AprsIcon::Mic, s.aprs_icon)}
@@ -918,7 +1038,14 @@ fn aprs(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 {min_choice(state, tr.m10, 10, s.aprs_minutes)}
                 {min_choice(state, tr.m30, 30, s.aprs_minutes)}
             </div>
-            <p class="help">{format!("{}: {beacon}", tr.beacon_local)}</p>
+            <p class="help">{format!("{} · {beacon}", tr.beacon_local)}</p>
+            <div class="kicker">{tr.aprs_messages}</div>
+            {text_field(state, tr.aprs_to, &state.aprs_to, false, Field::AprsTo)}
+            {text_field(state, tr.aprs_message, &state.aprs_text, false, Field::AprsText)}
+            <button class="wide" disabled={!state.air.aprs_up} onclick={fire(state, Action::SendAprs)}>{tr.aprs_send}</button>
+            {for state.aprs_log.iter().rev().map(|msg| html! {
+                <p class="card"><b>{&msg.from}</b>{" · "}{&msg.text}</p>
+            })}
         </>
     }
 }
@@ -1040,10 +1167,36 @@ fn dmr_data(state: &UseReducerHandle<State>, tr: &T) -> Html {
             input.set_value("");
         })
     };
+    let import_ids = {
+        let d = state.dispatcher();
+        Callback::from(move |event: Event| {
+            let input: HtmlInputElement = event.target_unchecked_into();
+            let Some(file) = input.files().and_then(|files| files.get(0)) else {
+                return;
+            };
+            input.set_value("");
+            let d = d.clone();
+            spawn_local(async move {
+                let note = match glue::import_dmr_ids(&file).await {
+                    Ok(count) => Note::Ids(count),
+                    Err(error) => Note::IdsFail(error),
+                };
+                d.dispatch(Action::Notice(note));
+            });
+        })
+    };
     let download = fetch_directory(state);
     html! {
         <>
             {back_title(state, tr.dmr_data)}
+            <section class="card">
+                <p class="help">{tr.droidstar_ids_help}</p>
+                <a href="https://www.dudetronics.com/ar-dns/DMRIDs.dat" target="_blank" rel="noopener noreferrer">{"DMRIDs.dat"}</a>
+                <label class="wide file">
+                    {tr.import_droidstar_ids}
+                    <input type="file" accept=".dat,.txt" onchange={import_ids} />
+                </label>
+            </section>
             <div class="kicker">{tr.custom_source}</div>
             <section class="card">
                 <p class="help">{tr.custom_help}</p>
@@ -1222,19 +1375,42 @@ fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 <div class="kicker">{tr.private_call}</div>
                 {text_field(state, tr.dial_ph, &state.dial, false, Field::Dial)}
                 <button class="wide" onclick={fire(state, Action::DialPrivate)}>{tr.use_id}</button>
-                if state.store.contacts.is_empty() { <p class="help">{tr.private_empty}</p> }
-                {for state.store.contacts.iter().map(|c| {
-                    let id = c.dmr_id;
-                    let label = format!("{} {}", c.callsign, c.name);
-                    let d = state.dispatcher();
-                    let label2 = label.clone();
-                    html! { <button class="srv-row" onclick={Callback::from(move |_| d.dispatch(Action::SelectPrivate(id, label2.clone())))}><span class="grow">{label}</span></button> }
+                {for private_results(state, &q).into_iter().map(|(id, label)| html! {
+                    <button class="srv-row" key={id} onclick={fire(state, Action::SelectPrivate(id, label.clone()))}>
+                        <span class="grow">{label}</span><small>{id}</small>
+                    </button>
                 })}
                 <button class="wide" onclick={fire(state, Action::OpenDialog(Dialog::AddContact))}>{tr.add_contact}</button>
                 <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
             </div>
         </div>
     }
+}
+
+fn private_results(state: &State, query: &str) -> Vec<(u32, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let contacts = state
+        .store
+        .contacts
+        .iter()
+        .map(|c| (c.dmr_id, &c.callsign, &c.name));
+    let directory = state
+        .store
+        .directory
+        .iter()
+        .filter(|_| !query.is_empty())
+        .map(|c| (c.dmr_id, &c.callsign, &c.name));
+    contacts
+        .chain(directory)
+        .filter(|(id, call, name)| {
+            id.to_string().contains(query)
+                || call.to_lowercase().contains(query)
+                || name.to_lowercase().contains(query)
+        })
+        .filter(|(id, _, _)| seen.insert(*id))
+        .take(30)
+        .map(|(id, call, name)| (id, format!("{call} {name}")))
+        .collect()
 }
 
 fn add_contact(state: &UseReducerHandle<State>, tr: &T) -> Html {

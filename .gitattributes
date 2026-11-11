@@ -1,2 +1,3 @@
 # Tab-separated data: an empty last field is intentional, and include_str! needs LF.
 air/radio_catalog.tsv -text -whitespace
+*.sh text eol=lf

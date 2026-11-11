@@ -2,6 +2,7 @@ mod aprs;
 mod codec2;
 mod codes;
 mod dmr;
+mod dmr_directory;
 mod dmr_sms;
 mod dstar;
 mod echolink;
@@ -52,6 +53,7 @@ fn main() {
         Err(err) => eprintln!("{err}"),
     }
 
+    dmr_directory::watch();
     if let Err(err) = session::serve() {
         eprintln!("{err}");
         std::process::exit(1);

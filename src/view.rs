@@ -1029,6 +1029,8 @@ fn pick_server(state: &UseReducerHandle<State>, tr: &T, selected: Option<Proto>)
                 {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
                 {result_count(total)}
             }
+            // Own container: keyed rows must not shift the search field, or it loses focus.
+            <div class="results">
             {for servers.into_iter().map(|server| {
                 let id = server.id;
                 let starred = state.store.starred_servers.contains(&id);
@@ -1047,6 +1049,7 @@ fn pick_server(state: &UseReducerHandle<State>, tr: &T, selected: Option<Proto>)
                     </div>
                 }
             })}
+            </div>
         </>
     }
 }
@@ -1068,25 +1071,32 @@ fn result_count(total: usize) -> Html {
 }
 
 /// BrandMeister talkgroups from the catalog that are not yet in the saved list.
+/// Catalog rows rendered at once; search narrows the full list.
+const TG_ROWS: usize = 300;
+
+/// Every BrandMeister talkgroup from the catalog, below the saved ones.
 fn catalog_tg_rows(state: &UseReducerHandle<State>, query: &str) -> Html {
-    if query.trim().is_empty() {
-        return Html::default();
-    }
-    let rows: Vec<_> = crate::radio_catalog::talkgroups()
+    let query = query.trim();
+    let matches: Vec<_> = crate::radio_catalog::talkgroups()
         .filter(|&(number, _)| !state.store.talkgroups.iter().any(|tg| tg.number == number))
         .filter(|&(number, name)| {
-            number.to_string().starts_with(query) || name.to_lowercase().contains(query)
+            query.is_empty()
+                || number.to_string().starts_with(query)
+                || name.to_lowercase().contains(query)
         })
-        .take(40)
         .collect();
+    let total = matches.len();
     html! {
         <>
-            {for rows.into_iter().map(|(number, name)| html! {
-                <button class="srv-row" key={format!("bm-{number}")} onclick={fire(state, Action::AddCustomTg(number))}>
-                    <span class="grow"><b>{format!("{number} · {name}")}</b></span>
-                    <span class={net_class(Net::Brandmeister)}>{net_label(Net::Brandmeister)}</span>
-                </button>
-            })}
+            <div class="kicker">{format!("BrandMeister · {} / {total}", total.min(TG_ROWS))}</div>
+            <div class="results">
+                {for matches.into_iter().take(TG_ROWS).map(|(number, name)| html! {
+                    <button class="srv-row" key={format!("bm-{number}")} onclick={fire(state, Action::AddCustomTg(number))}>
+                        <span class="grow"><b>{format!("{number} · {name}")}</b></span>
+                        <span class={net_class(Net::Brandmeister)}>{net_label(Net::Brandmeister)}</span>
+                    </button>
+                })}
+            </div>
         </>
     }
 }
@@ -1136,7 +1146,7 @@ fn add_custom(state: &UseReducerHandle<State>) -> Callback<MouseEvent> {
 
 fn tg_rows(state: &UseReducerHandle<State>, tr: &T, rows: &[Talkgroup], fav_only: bool) -> Html {
     html! {
-        <>
+        <div class="results">
             {for rows.iter().filter(|tg| !fav_only || state.store.favourites.contains(&tg.id)).map(|tg| {
                 let id = tg.id;
                 let fav = state.store.favourites.contains(&id);
@@ -1159,7 +1169,7 @@ fn tg_rows(state: &UseReducerHandle<State>, tr: &T, rows: &[Talkgroup], fav_only
                     </div>
                 }
             })}
-        </>
+        </div>
     }
 }
 
@@ -1777,6 +1787,7 @@ fn endpoint_dialog(state: &UseReducerHandle<State>, tr: &T, module: char) -> Htm
                     }
                     {text_field(state, tr.search_ph, &state.query, false, Field::Query)}
                     {result_count(endpoints_total)}
+                    <div class="results">
                     {for endpoints.into_iter().map(|server| {
                         let selected = server.id == profile.server_id && (!proto.has_module() || module == profile.m17_module);
                         html! {
@@ -1788,6 +1799,7 @@ fn endpoint_dialog(state: &UseReducerHandle<State>, tr: &T, module: char) -> Htm
                             </button>
                         }
                     })}
+                    </div>
                 }
                 <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
             </div>
@@ -1814,12 +1826,13 @@ fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 <h2>{tr.talkgroup}</h2>
                 {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
                 <div class="kicker">{tr.group_call}</div>
+                <div class="results">
                 {for groups.iter().take(30).map(|tg| {
                     let id = tg.id;
                     let d = state.dispatcher();
                     html! { <button class="srv-row" onclick={Callback::from(move |_| d.dispatch(Action::SelectLiveTg(id)))}><span class="grow">{tg_title(tr, tg)}</span></button> }
                 })}
-                {catalog_tg_rows(state, &q)}
+                </div>
                 <div class="kicker">{tr.private_call}</div>
                 {text_field(state, tr.dial_ph, &state.dial, false, Field::Dial)}
                 <button class="wide" onclick={fire(state, Action::DialPrivate)}>{tr.use_id}</button>
@@ -1829,6 +1842,7 @@ fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
                     </button>
                 })}
                 <button class="wide" onclick={fire(state, Action::OpenDialog(Dialog::AddContact))}>{tr.add_contact}</button>
+                {catalog_tg_rows(state, &q)}
                 <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
             </div>
         </div>

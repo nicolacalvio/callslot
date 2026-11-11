@@ -392,8 +392,14 @@ impl Live {
                     "xrf" => (30001, "XRF478"),
                     _ => (30051, "DCS478"),
                 };
-                let requested = if open.target.is_empty() { reflector } else { &open.target };
-                let existing = host.eq_ignore_ascii_case("urf.hamvillage.org") && port == allowed_port && requested == reflector;
+                let requested = if open.target.is_empty() {
+                    reflector
+                } else {
+                    &open.target
+                };
+                let existing = host.eq_ignore_ascii_case("urf.hamvillage.org")
+                    && port == allowed_port
+                    && requested == reflector;
                 if !existing && !crate::radio_catalog::allows(flavor, &host, port, requested) {
                     return Err("master");
                 }
@@ -1630,7 +1636,8 @@ pub(crate) fn send_status(socket: &mut WebSocket<TcpStream>, state: &str, detail
 }
 
 pub(crate) fn send_json(socket: &mut WebSocket<TcpStream>, value: &serde_json::Value) {
-    if let Ok(text) = serde_json::to_string(value) {
+    let annotated = crate::dmr_directory::annotate(value);
+    if let Ok(text) = serde_json::to_string(annotated.as_ref().unwrap_or(value)) {
         let _ = socket.send(Message::Text(text));
     }
 }

@@ -10,6 +10,7 @@ services:
       CALLSLOT_VOCODER: /usr/local/lib/libcallslot-vocoder.so
       CALLSLOT_MASTERS: brandmeister.network,tgif.network,ipsc2.net,opendmr.net,xreflector.net
       CALLSLOT_USAGE_LOG: /var/log/callslot/usage.csv
+      CALLSLOT_DMR_IDS: /var/lib/callslot-ids/user.csv
       CALLSLOT_IAX2_ALLOW: ${CALLSLOT_IAX2_ALLOW:-}
       CALLSLOT_IAX2_USERNAME: ${CALLSLOT_IAX2_USERNAME:-}
       CALLSLOT_IAX2_SECRET: ${CALLSLOT_IAX2_SECRET:-}
@@ -20,6 +21,8 @@ services:
       CALLSLOT_ECHOLINK_DIRECTORY: ${CALLSLOT_ECHOLINK_DIRECTORY:-}
     volumes:
       - usage:/var/log/callslot
+      # RadioID user.csv, refreshed nightly by scripts/update-dmr-ids.sh
+      - ./data/dmr-ids:/var/lib/callslot-ids:ro
     networks:
       - orarioo
 

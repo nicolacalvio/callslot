@@ -1,5 +1,5 @@
 use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlInputElement;
+use web_sys::{HtmlInputElement, HtmlSelectElement};
 use yew::prelude::*;
 
 use crate::glue;
@@ -27,7 +27,7 @@ fn start_link(state: &UseReducerHandle<State>, id: u32) -> Callback<MouseEvent> 
 }
 
 pub fn view(state: &UseReducerHandle<State>, log_node: NodeRef) -> Html {
-    let tr = text::t(state.store.settings.lang);
+    let tr = text::t(state.store.settings.language());
     let page = match state.top() {
         Screen::Radio => radio(state, tr, log_node),
         Screen::Profiles => profiles(state, tr),
@@ -232,7 +232,7 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
                     {icon_power()}
                 </button>
             </header>
-            <p class="local-line">{if state.air.live { tr.live_line } else { tr.local_line }}</p>
+            <p class="local-line">{if state.air.live && !state.active_proto().is_dmr() { tr.active } else if state.air.live { tr.live_line } else { tr.local_line }}</p>
             {banner(state, tr, muted, mute)}
             <div class="section-label">
                 <span>{tr.activity}</span>
@@ -244,11 +244,15 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
             <div class="card log" ref={log_node}>
                 {log_table(state, tr)}
             </div>
-            {target_row(state, tr)}
+            if state.active_proto().is_dmr() {
+                {target_row(state, tr)}
+            }
             <div class="row">
+                if state.active_proto().is_dmr() {
                 <button class="wide" onclick={fire(state, if state.air.scanning { Action::StopScan } else { Action::StartScan })}>
                     {if state.air.scanning { format!("{} · TG {}", tr.stop_scan, state.air.scan_tg.unwrap_or_default()) } else { tr.scan.into() }}
                 </button>
+                }
                 <button class="wide" onclick={fire(state, Action::Goto(Screen::Car))}>{tr.car_mode}</button>
             </div>
             <div class={if tx.is_some() { "meter tx" } else { "meter" }}>
@@ -277,22 +281,23 @@ fn banner(
         now_ms()
     };
     let profile = state.active().map(|p| p.name.clone()).unwrap_or_default();
-    let target = state
-        .store
-        .target
-        .as_ref()
-        .map(|t| t.number.to_string())
-        .unwrap_or_else(|| "—".into());
-    let target_type = if state
-        .store
-        .target
-        .as_ref()
-        .is_some_and(|target| target.kind == TargetKind::Private)
-    {
-        "PC"
-    } else {
-        "TG"
-    };
+    let target = state.store.target.as_ref().map_or_else(
+        || "—".into(),
+        |target| {
+            if state.active_proto().named_target() {
+                target.label.clone()
+            } else if state.air.live {
+                let kind = if target.kind == TargetKind::Private {
+                    "PC"
+                } else {
+                    "TG"
+                };
+                format!("{kind} {}", target.number)
+            } else {
+                target.number.to_string()
+            }
+        },
+    );
     let (live, kicker, who, dur) = if let Some(started) = state.air.tx_started {
         let me = state.active();
         (
@@ -349,7 +354,7 @@ fn banner(
             <div>
                 <div class="hint">{kicker}</div>
                 <div class="who">{who}</div>
-                <div class="help">{if state.air.live { format!("{target_type} {target} · {profile}") } else { format!("{target} · {profile} · {}", tr.local_session) }}</div>
+                <div class="help">{if state.air.live { format!("{target} · {profile}") } else { format!("{target} · {profile} · {}", tr.local_session) }}</div>
             </div>
             <div>
                 <button class="speaker" onclick={mute} aria-label={if muted { tr.unmute } else { tr.mute }}>
@@ -516,7 +521,12 @@ fn profiles(state: &UseReducerHandle<State>, tr: &T) -> Html {
                             <button class="mini" aria-label={tr.edit} onclick={Callback::from(move |_| d_edit.dispatch(Action::OpenEdit(Some(id))))}>{"✎"}</button>
                         </div>
                         <div class="meta">
-                            <span>{format!("▣ {tg}")}</span>
+                            <span>{match server.map(|s| s.proto) {
+                                Some(Proto::M17) => format!("▣ {}", profile.m17_module),
+                                Some(Proto::P25) => format!("▣ {P25_HRV_TG}"),
+                                Some(Proto::Ysf | Proto::Fcs) => String::new(),
+                                _ => format!("▣ {tg}"),
+                            }}</span>
                             <span>{server.map(|s| server_name(tr, s)).unwrap_or_default()}</span>
                         </div>
                         if let Some(server) = server {
@@ -544,6 +554,16 @@ fn edit_profile(state: &UseReducerHandle<State>, tr: &T) -> Html {
         return html! { <p>{tr.empty_profiles}</p> };
     };
     let server = state.server(draft.server_id);
+    let proto = server.map_or(Proto::Homebrew, |server| server.proto);
+    let module = {
+        let dispatcher = state.dispatcher();
+        Callback::from(move |event: Event| {
+            let select: HtmlSelectElement = event.target_unchecked_into();
+            if let Some(module) = select.value().chars().next() {
+                dispatcher.dispatch(Action::DraftM17Module(module));
+            }
+        })
+    };
     let tg = draft
         .talkgroup_id
         .and_then(|id| state.tg(id))
@@ -554,14 +574,16 @@ fn edit_profile(state: &UseReducerHandle<State>, tr: &T) -> Html {
             {back_title(state, tr.edit_profile)}
             {text_field(state, tr.profile_name, &draft.name, false, Field::Name)}
             {text_field(state, tr.callsign, &draft.callsign, false, Field::Call)}
+            if !proto.named_target() {
             <div class="pair">
                 {text_field(state, tr.dmr_id, &draft.dmr_id, false, Field::Id)}
-                if !server.is_some_and(|server| server.proto == Proto::Odtp) {
+                if proto == Proto::Homebrew {
                     {text_field(state, tr.essid, &draft.essid, false, Field::Essid)}
                 }
             </div>
-            if !server.is_some_and(|server| server.proto == Proto::Odtp) {
+            if proto == Proto::Homebrew {
                 <p class="help">{tr.essid_help}</p>
+            }
             }
             <button class="list-btn setting" onclick={fire(state, Action::Goto(Screen::PickServer))}>
                 <span class="mark blue">{icon_globe()}</span>
@@ -577,6 +599,16 @@ fn edit_profile(state: &UseReducerHandle<State>, tr: &T) -> Html {
             if let Some(server) = server.filter(|s| !s.is_preset()) {
                 {text_field(state, tr.address, &server.address, false, Field::Address(server.id))}
             }
+            if proto == Proto::M17 {
+                <label class="field">
+                    <span>{tr.target_h}</span>
+                    <select onchange={module} dir="ltr">
+                        {for ('A'..='Z').map(|ch| html! {
+                            <option value={ch.to_string()} selected={ch == draft.m17_module}>{ch}</option>
+                        })}
+                    </select>
+                </label>
+            } else if proto.is_dmr() {
             <div class="field">
                 <label>{tr.password}</label>
                 <div class="row">
@@ -597,8 +629,17 @@ fn edit_profile(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 <span class="copy"><small>{tr.talkgroup}</small><b>{tg}</b></span>
                 <span class="chev">{"›"}</span>
             </button>
-            <button class="wide primary" disabled={!draft.acceptable()} onclick={fire(state, Action::SaveDraft)}>{tr.save}</button>
-            if !draft.acceptable() { <p class="help">{tr.name_needed}</p> }
+            }
+            <button class="wide primary" disabled={!draft.acceptable(proto)} onclick={fire(state, Action::SaveDraft)}>{tr.save}</button>
+            if !draft.acceptable(proto) {
+                <p class="help">{match proto {
+                    Proto::M17 => format!("{} · 1–9", tr.callsign),
+                    Proto::P25 => format!("{} · {}", tr.callsign, tr.dmr_id),
+                    Proto::Ysf => format!("{} · 1–10", tr.callsign),
+                    Proto::Fcs => format!("{} · 1–6", tr.callsign),
+                    _ => tr.name_needed.to_owned(),
+                }}</p>
+            }
         </>
     }
 }
@@ -822,12 +863,7 @@ fn settings_home(state: &UseReducerHandle<State>, tr: &T) -> Html {
         (
             Screen::System,
             tr.system,
-            (if s.lang == Lang::It {
-                tr.italian
-            } else {
-                tr.english
-            })
-            .to_string(),
+            s.language().label().to_string(),
             "violet",
             "chip",
         ),
@@ -1102,7 +1138,10 @@ fn system(state: &UseReducerHandle<State>, tr: &T) -> Html {
             </div>
             <div class="kicker">{tr.language}</div>
             <button class="list-btn setting" onclick={fire(state, Action::Goto(Screen::Language))}>
-                <span class="copy"><b>{if s.lang == Lang::It { tr.italian } else { tr.english }}</b></span>
+                <span class="copy"><b>{match s.language_override {
+                    None => tr.browser_language,
+                    Some(lang) => lang.label(),
+                }}</b></span>
                 <span class="chev">{"›"}</span>
             </button>
             {toggle_row(state, tr.keep_awake, tr.keep_awake_help, s.keep_awake, Toggle::KeepAwake, "blue")}
@@ -1130,17 +1169,17 @@ fn language(state: &UseReducerHandle<State>, tr: &T) -> Html {
     html! {
         <>
             {back_title(state, tr.language)}
-            {lang_row(state, tr.english, Lang::En)}
-            {lang_row(state, tr.italian, Lang::It)}
+            {lang_row(state, tr.browser_language, None)}
+            {for Lang::ALL.iter().map(|&lang| lang_row(state, lang.label(), Some(lang)))}
         </>
     }
 }
 
-fn lang_row(state: &UseReducerHandle<State>, label: &str, lang: Lang) -> Html {
-    let on = state.store.settings.lang == lang;
+fn lang_row(state: &UseReducerHandle<State>, label: &str, lang: Option<Lang>) -> Html {
+    let on = state.store.settings.language_override == lang;
     html! {
         <button class="list-btn setting" onclick={fire(state, Action::SetLang(lang))}>
-            <b class="grow">{label}</b>
+            <b class="grow" dir="auto" lang={lang.map(Lang::code)}>{label}</b>
             if on { <span class="check">{"✓"}</span> }
         </button>
     }
@@ -1591,6 +1630,10 @@ fn net_label(net: Net) -> &'static str {
         Net::Brandmeister => "Brandmeister",
         Net::Tgif => "TGIF",
         Net::Ipsc2 => "DMR+ IPSC2",
+        Net::M17 => "M17",
+        Net::P25 => "P25",
+        Net::Ysf => "YSF DN",
+        Net::Fcs => "FCS DN",
     }
 }
 fn net_class(net: Net) -> &'static str {
@@ -1598,6 +1641,9 @@ fn net_class(net: Net) -> &'static str {
         Net::Brandmeister => "net",
         Net::Tgif => "net tgif",
         Net::Ipsc2 => "net ipsc",
+        Net::M17 => "net",
+        Net::P25 => "net",
+        Net::Ysf | Net::Fcs => "net",
     }
 }
 

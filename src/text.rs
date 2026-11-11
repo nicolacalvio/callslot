@@ -1,10 +1,16 @@
-use crate::model::Lang;
+use serde::{Deserialize, Serialize};
 
 macro_rules! texts {
     ($($name:ident => $en:expr, $it:expr;)*) => {
         pub struct T { $(pub $name: &'static str,)* }
         const EN: T = T { $($name: $en,)* };
         const IT: T = T { $($name: $it,)* };
+
+        #[cfg(test)]
+        fn assert_complete(lang: Lang) {
+            let catalog = t(lang);
+            $(assert!(!catalog.$name.trim().is_empty(), "{lang:?}: {}", stringify!($name));)*
+        }
     };
 }
 
@@ -31,7 +37,7 @@ texts! {
     aprs_sent => "Message sent to APRS-IS.", "Messaggio inviato ad APRS-IS.";
     burst_fail => "The bridge declined the control burst.", "Il bridge ha rifiutato il burst di controllo.";
     favourite_server => "Favourite server", "Master preferito";
-    app => "Callslot", "Callslot";
+    app => "CallSlot by IU3NNX", "CallSlot by IU3NNX";
     unknown_caller => "Unknown caller", "Chiamante sconosciuto";
     droidstar_ids_help => "Download the DroidStar directory and import it to resolve DMR IDs on this device.", "Scarica la rubrica di DroidStar e importala per associare i nominativi agli ID DMR su questo dispositivo.";
     import_droidstar_ids => "Import DMRIDs.dat", "Importa DMRIDs.dat";
@@ -95,7 +101,7 @@ texts! {
     select_tg => "Select a talkgroup", "Scegli un talkgroup";
     empty_profiles => "No profiles yet.", "Nessun profilo.";
     empty_log => "The log is empty.", "Il registro è vuoto.";
-    create_prompt => "Create a profile, then connect. Traffic on this screen is a local exercise.", "Crea un profilo e connettilo. Il traffico su questa schermata è un esercizio locale.";
+    create_prompt => "Create a profile, then connect.", "Crea un profilo e connettilo.";
     audio => "Audio", "Audio";
     radio_set => "Radio", "Radio";
     network => "Network", "Rete";
@@ -184,6 +190,7 @@ texts! {
     soft => "Soft", "Morbido";
     hard => "Hard", "Marcato";
     language => "Language", "Lingua";
+    browser_language => "Browser language", "Lingua del browser";
     keep_awake => "Keep screen awake", "Schermo sempre acceso";
     keep_awake_help => "Asks the browser to keep the screen on while this page is open.", "Chiede al browser di tenere lo schermo acceso finché questa pagina è aperta.";
     syslog => "System log", "Registro di sistema";
@@ -293,9 +300,107 @@ texts! {
     name_needed => "Callsign and a 7-digit DMR ID are required.", "Servono il nominativo e un ID DMR di 7 cifre.";
 }
 
-pub fn t(lang: Lang) -> &'static T {
-    match lang {
-        Lang::En => &EN,
-        Lang::It => &IT,
+macro_rules! languages {
+    ($($variant:ident => $code:literal, $label:literal, $catalog:expr;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum Lang { $($variant,)* }
+
+        impl Lang {
+            pub const ALL: &[Self] = &[$(Self::$variant,)*];
+
+            pub fn code(self) -> &'static str {
+                match self { $(Self::$variant => $code,)* }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$variant => $label,)* }
+            }
+        }
+
+        pub fn t(lang: Lang) -> &'static T {
+            match lang { $(Lang::$variant => &$catalog,)* }
+        }
+    };
+}
+
+languages! {
+    Az => "az", "Azərbaycanca", include!("locales/az.rs");
+    Id => "id", "Bahasa Indonesia", include!("locales/id.rs");
+    Ms => "ms", "Bahasa Melayu", include!("locales/ms.rs");
+    Cs => "cs", "Čeština", include!("locales/cs.rs");
+    Da => "da", "Dansk", include!("locales/da.rs");
+    De => "de", "Deutsch", include!("locales/de.rs");
+    En => "en", "English", EN;
+    Es => "es", "Español", include!("locales/es.rs");
+    Fil => "fil", "Filipino", include!("locales/fil.rs");
+    Fr => "fr", "Français", include!("locales/fr.rs");
+    It => "it", "Italiano", IT;
+    Nl => "nl", "Nederlands", include!("locales/nl.rs");
+    Pl => "pl", "Polski", include!("locales/pl.rs");
+    PtBr => "pt-BR", "Português (Brasil)", include!("locales/pt-BR.rs");
+    Sl => "sl", "Slovenščina", include!("locales/sl.rs");
+    Sv => "sv", "Svenska", include!("locales/sv.rs");
+    Tr => "tr", "Türkçe", include!("locales/tr.rs");
+    Bg => "bg", "Български", include!("locales/bg.rs");
+    El => "el", "Ελληνικά", include!("locales/el.rs");
+    Ru => "ru", "Русский", include!("locales/ru.rs");
+    Th => "th", "ไทย", include!("locales/th.rs");
+    Ja => "ja", "日本語", include!("locales/ja.rs");
+    Zh => "zh", "简体中文", include!("locales/zh.rs");
+    Ko => "ko", "한국어", include!("locales/ko.rs");
+    Hi => "hi", "हिन्दी", include!("locales/hi.rs");
+    Ar => "ar", "العربية", include!("locales/ar.rs");
+    Kk => "kk", "Қазақша", include!("locales/kk.rs");
+    Ky => "ky", "Кыргызча", include!("locales/ky.rs");
+    Uz => "uz", "Oʻzbekcha", include!("locales/uz.rs");
+    Tk => "tk", "Türkmençe", include!("locales/tk.rs");
+    Tt => "tt", "Татарча", include!("locales/tt.rs");
+    Ba => "ba", "Башҡортса", include!("locales/ba.rs");
+    Ug => "ug", "ئۇيغۇرچە", include!("locales/ug.rs");
+    Cv => "cv", "Чӑвашла", include!("locales/cv.rs");
+}
+
+impl Lang {
+    pub fn from_browser_tag(tag: &str) -> Option<Self> {
+        let primary = tag.split('-').next()?;
+        if primary.eq_ignore_ascii_case("tl") {
+            return Some(Self::Fil);
+        }
+        Self::ALL.iter().copied().find(|lang| {
+            lang.code()
+                .split('-')
+                .next()
+                .is_some_and(|code| code.eq_ignore_ascii_case(primary))
+        })
+    }
+
+    pub fn direction(self) -> &'static str {
+        match self {
+            Self::Ar | Self::Ug => "rtl",
+            _ => "ltr",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_catalogs_match_browser_tags_and_have_text() {
+        assert_eq!(Lang::ALL.len(), 34);
+        for &lang in Lang::ALL {
+            assert_eq!(Lang::from_browser_tag(lang.code()), Some(lang));
+            assert_complete(lang);
+        }
+        assert_eq!(Lang::from_browser_tag("it-CH"), Some(Lang::It));
+        assert_eq!(Lang::from_browser_tag("PT-br"), Some(Lang::PtBr));
+        assert_eq!(Lang::from_browser_tag("tl-PH"), Some(Lang::Fil));
+        assert_eq!(Lang::from_browser_tag("zh-Hans-CN"), Some(Lang::Zh));
+        assert_eq!(Lang::from_browser_tag("he-IL"), None);
+        assert_eq!(Lang::Ar.direction(), "rtl");
+        assert_eq!(Lang::Ug.direction(), "rtl");
+        assert_eq!(Lang::En.direction(), "ltr");
+        assert_eq!(serde_json::from_str::<Lang>("\"It\"").unwrap(), Lang::It);
     }
 }

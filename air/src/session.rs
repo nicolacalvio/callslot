@@ -1,18 +1,23 @@
-//! One browser socket and one Homebrew master.
+//! One browser socket and one radio network session.
 
 use crate::aprs;
 use crate::dmr::{self, Call, Inbound, Tx};
 use crate::geo;
+use crate::m17_voice;
 use crate::odtp;
+use crate::p25_voice;
+use crate::usage_log::UsageLog;
 use crate::vocoder::Vocoder;
+use crate::ysf_voice;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{accept, Message, WebSocket};
 
 const PACE: Duration = Duration::from_millis(60);
@@ -23,10 +28,12 @@ const TX_POLL: Duration = Duration::from_millis(5);
 const LOGIN_WAIT: Duration = Duration::from_secs(8);
 const MASTER_WAIT: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy)]
 enum Wire {
     Homebrew,
     Odtp,
+    M17 { reflector: String, module: u8 },
+    P25,
+    Ysf { fcs: bool },
 }
 
 struct Open {
@@ -105,7 +112,14 @@ struct Playing {
     last: Instant,
 }
 
-pub fn serve(_vocoder: Option<Vocoder>) -> Result<(), String> {
+pub fn serve() -> Result<(), String> {
+    let usage_log = std::env::var_os("CALLSLOT_USAGE_LOG")
+        .map(|path| {
+            UsageLog::open(Path::new(&path))
+                .map(Arc::new)
+                .map_err(|err| format!("Could not open Callslot usage log: {err}"))
+        })
+        .transpose()?;
     let bind = std::env::var("CALLSLOT_BIND").unwrap_or_else(|_| "127.0.0.1:8770".to_string());
     let listener =
         TcpListener::bind(&bind).map_err(|err| format!("ws://{bind} is not available: {err}"))?;
@@ -114,6 +128,7 @@ pub fn serve(_vocoder: Option<Vocoder>) -> Result<(), String> {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let active = Arc::clone(&active);
+        let usage_log = usage_log.clone();
         thread::spawn(move || {
             let Ok(mut socket) = accept(stream) else {
                 return;
@@ -125,11 +140,7 @@ pub fn serve(_vocoder: Option<Vocoder>) -> Result<(), String> {
                 return;
             }
             let _release = SessionRelease(active);
-            let Ok(vocoder) = Vocoder::load() else {
-                send_status(&mut socket, "fail", "vocoder");
-                return;
-            };
-            talk(&mut socket, &vocoder);
+            talk(&mut socket, usage_log.as_deref());
         });
     }
     Ok(())
@@ -160,7 +171,7 @@ impl Drop for SessionRelease {
     }
 }
 
-fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
+fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>) {
     let mut live: Option<Live> = None;
     let started = Instant::now();
     let mut marked = Instant::now();
@@ -179,9 +190,13 @@ fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
                         send_json(socket, &reply);
                     }
                 } else if let Some(open) = parse_open(&text) {
-                    let kind = match open.wire {
+                    let kind = match &open.wire {
                         Wire::Homebrew => "homebrew",
                         Wire::Odtp => "odtp",
+                        Wire::M17 { .. } => "m17",
+                        Wire::P25 => "p25",
+                        Wire::Ysf { fcs: true } => "fcs",
+                        Wire::Ysf { fcs: false } => "ysf",
                     };
                     match Live::connect(open) {
                         Ok(ready) => {
@@ -220,7 +235,7 @@ fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
             }
             continue;
         };
-        if let Some(detail) = live.poll(vocoder, socket) {
+        if let Some(detail) = live.poll(socket, usage_log) {
             println!(
                 "session {} -> {}:{} ended: {detail}",
                 live.dmr_id, live.host, live.port
@@ -244,23 +259,30 @@ fn talk(socket: &mut WebSocket<TcpStream>, vocoder: &Vocoder) {
 struct Live {
     kind: Kind,
     dmr_id: u32,
+    callsign: String,
     host: String,
     port: u16,
     aprs_cfg: Option<aprs::Config>,
     aprs: Option<aprs::Handle>,
-    aprs_started: bool,
+    online_started: bool,
 }
 
 enum Kind {
-    Homebrew(Link),
-    Odtp(odtp::Link),
+    Homebrew(Link, Vocoder),
+    Odtp(odtp::Link, Vocoder),
+    M17(m17_voice::Link),
+    P25(p25_voice::Link),
+    Ysf(ysf_voice::Link),
 }
 
 impl Live {
     fn is_transmitting(&self) -> bool {
         match &self.kind {
-            Kind::Homebrew(link) => link.keyed || link.burst.is_some(),
-            Kind::Odtp(link) => link.is_transmitting(),
+            Kind::Homebrew(link, _) => link.keyed || link.burst.is_some(),
+            Kind::Odtp(link, _) => link.is_transmitting(),
+            Kind::M17(link) => link.is_transmitting(),
+            Kind::P25(link) => link.is_transmitting(),
+            Kind::Ysf(link) => link.is_transmitting(),
         }
     }
 
@@ -268,26 +290,53 @@ impl Live {
         let dmr_id = open.dmr_id;
         let host = open.host.clone();
         let port = open.port;
-        let kind = match open.wire {
-            Wire::Homebrew => Kind::Homebrew(Link::connect(&open)?),
-            Wire::Odtp => Kind::Odtp(odtp::Link::connect(&odtp::Open {
-                host: open.host.clone(),
-                port: open.port,
-                dmr_id: open.dmr_id,
-                callsign: open.callsign.clone(),
-                password: open.password.clone(),
-                dst: open.dst,
-                private_call: open.private_call,
-            })?),
+        let kind = match &open.wire {
+            Wire::Homebrew => {
+                let codec = Vocoder::load().map_err(|_| "vocoder")?;
+                Kind::Homebrew(Link::connect(&open)?, codec)
+            }
+            Wire::Odtp => {
+                let codec = Vocoder::load().map_err(|_| "vocoder")?;
+                Kind::Odtp(
+                    odtp::Link::connect(&odtp::Open {
+                        host: open.host.clone(),
+                        port: open.port,
+                        dmr_id: open.dmr_id,
+                        callsign: open.callsign.clone(),
+                        password: open.password.clone(),
+                        dst: open.dst,
+                        private_call: open.private_call,
+                    })?,
+                    codec,
+                )
+            }
+            Wire::M17 { reflector, module } => Kind::M17(m17_voice::Link::connect(
+                &host,
+                port,
+                &open.callsign,
+                reflector,
+                *module,
+            )?),
+            Wire::P25 => Kind::P25(p25_voice::Link::connect(
+                &host,
+                port,
+                &open.callsign,
+                dmr_id,
+                open.dst,
+            )?),
+            Wire::Ysf { fcs } => {
+                Kind::Ysf(ysf_voice::Link::connect(&host, port, &open.callsign, *fcs)?)
+            }
         };
         Ok(Self {
             kind,
             dmr_id,
+            callsign: open.callsign,
             host,
             port,
             aprs_cfg: open.aprs,
             aprs: None,
-            aprs_started: false,
+            online_started: false,
         })
     }
 
@@ -298,8 +347,20 @@ impl Live {
             }
         }
         match &mut self.kind {
-            Kind::Homebrew(link) => link.on_text(text),
-            Kind::Odtp(link) => link.on_text(text),
+            Kind::Homebrew(link, _) => link.on_text(text),
+            Kind::Odtp(link, _) => link.on_text(text),
+            Kind::M17(link) => {
+                link.on_text(text);
+                None
+            }
+            Kind::P25(link) => {
+                link.on_text(text);
+                None
+            }
+            Kind::Ysf(link) => {
+                link.on_text(text);
+                None
+            }
         }
     }
 
@@ -324,29 +385,43 @@ impl Live {
 
     fn push_pcm(&mut self, bytes: &[u8]) {
         match &mut self.kind {
-            Kind::Homebrew(link) => link.push_pcm(bytes),
-            Kind::Odtp(link) => link.push_pcm(bytes),
+            Kind::Homebrew(link, _) => link.push_pcm(bytes),
+            Kind::Odtp(link, _) => link.push_pcm(bytes),
+            Kind::M17(link) => link.push_pcm(bytes),
+            Kind::P25(link) => link.push_pcm(bytes),
+            Kind::Ysf(link) => link.push_pcm(bytes),
         }
     }
 
     fn poll(
         &mut self,
-        vocoder: &Vocoder,
         socket: &mut WebSocket<TcpStream>,
+        usage_log: Option<&UsageLog>,
     ) -> Option<&'static str> {
         let detail = match &mut self.kind {
-            Kind::Homebrew(link) => link.poll(vocoder, socket),
-            Kind::Odtp(link) => link.poll(vocoder, socket),
+            Kind::Homebrew(link, vocoder) => link.poll(vocoder, socket),
+            Kind::Odtp(link, vocoder) => link.poll(vocoder, socket),
+            Kind::M17(link) => link.poll(socket),
+            Kind::P25(link) => link.poll(socket),
+            Kind::Ysf(link) => link.poll(socket),
         };
         if detail.is_some() {
             return detail;
         }
         let online = match &self.kind {
-            Kind::Homebrew(link) => link.is_online(),
-            Kind::Odtp(link) => link.is_online(),
+            Kind::Homebrew(link, _) => link.is_online(),
+            Kind::Odtp(link, _) => link.is_online(),
+            Kind::M17(link) => link.is_online(),
+            Kind::P25(link) => link.is_online(),
+            Kind::Ysf(link) => link.is_online(),
         };
-        if online && !self.aprs_started {
-            self.aprs_started = true;
+        if online && !self.online_started {
+            self.online_started = true;
+            if let Some(log) = usage_log {
+                if let Err(err) = log.record(SystemTime::now(), &self.callsign) {
+                    eprintln!("Could not append to Callslot usage log: {err}");
+                }
+            }
             if let Some(cfg) = self.aprs_cfg.take() {
                 self.aprs = Some(aprs::Handle::start(cfg));
             }
@@ -364,8 +439,11 @@ impl Live {
             drop(aprs);
         }
         match &mut self.kind {
-            Kind::Homebrew(link) => link.disconnect(),
-            Kind::Odtp(link) => link.disconnect(),
+            Kind::Homebrew(link, _) => link.disconnect(),
+            Kind::Odtp(link, _) => link.disconnect(),
+            Kind::M17(link) => link.disconnect(),
+            Kind::P25(link) => link.disconnect(),
+            Kind::Ysf(link) => link.disconnect(),
         }
     }
 }
@@ -1165,10 +1243,22 @@ fn parse_open(text: &str) -> Option<Open> {
         .and_then(|item| item.as_str())
         .unwrap_or("");
     let (lat, lon) = geo::locator_center(locator).unwrap_or((0.0, 0.0));
-    let wire = if value.get("proto").and_then(|item| item.as_str()) == Some("odtp") {
-        Wire::Odtp
-    } else {
-        Wire::Homebrew
+    let wire = match value["proto"].as_str() {
+        Some("odtp") => Wire::Odtp,
+        Some("p25") => Wire::P25,
+        Some("ysf") => Wire::Ysf { fcs: false },
+        Some("fcs") => Wire::Ysf { fcs: true },
+        Some("m17") => {
+            let module = value["module"].as_str()?.as_bytes();
+            if module.len() != 1 || !module[0].is_ascii_uppercase() {
+                return None;
+            }
+            Wire::M17 {
+                reflector: value["reflector"].as_str()?.to_owned(),
+                module: module[0],
+            }
+        }
+        _ => Wire::Homebrew,
     };
     let aprs = value
         .get("aprs")
@@ -1210,7 +1300,14 @@ fn parse_open(text: &str) -> Option<Open> {
         lat,
         lon,
         aprs,
-        dmr_id: value.get("dmr_id").and_then(|item| item.as_u64())? as u32,
+        dmr_id: match value["dmr_id"]
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok())
+        {
+            Some(id) => id,
+            None if matches!(value["proto"].as_str(), Some("m17" | "ysf" | "fcs")) => 0,
+            None => return None,
+        },
         essid: value
             .get("essid")
             .and_then(|item| item.as_u64())

@@ -117,7 +117,7 @@ main {
   color: var(--muted); font-size: 12px; letter-spacing: .08em;
   font-weight: 700; margin: 2px 2px 8px;
 }
-.section-label .tools { margin-left: auto; display: flex; gap: 6px; }
+.section-label .tools { margin-inline-start: auto; display: flex; gap: 6px; }
 .mini {
   width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--card); color: var(--text);
@@ -136,7 +136,7 @@ main {
 .log-row b { font-weight: 650; }
 .log-row .other { color: var(--mint); }
 .log-row .mine { color: var(--blue-2); }
-.log-row .dur { color: var(--mint); font-variant-numeric: tabular-nums; text-align: right; }
+.log-row .dur { color: var(--mint); font-variant-numeric: tabular-nums; text-align: end; }
 .empty { padding: 18px 12px; color: var(--muted); }
 
 .target-row { display: flex; gap: 10px; align-items: stretch; }
@@ -146,12 +146,13 @@ main {
 }
 .phone.light .round { background: #e7eef8; color: #1d4f91; }
 .chip {
-  flex: 1; text-align: left; border-radius: 18px; border: 1px solid var(--line);
+  flex: 1; text-align: start; border-radius: 18px; border: 1px solid var(--line);
   background: var(--card); padding: 10px 14px; display: flex; align-items: center; gap: 10px;
 }
 .chip small { display: block; color: var(--muted); }
 .chip strong { display: block; font-size: 15px; }
-.chip .chev { margin-left: auto; color: var(--muted); }
+.chip .chev { margin-inline-start: auto; color: var(--muted); }
+[dir="rtl"] :is(.chev, .back) { scale: -1 1; }
 
 .meter { display: flex; gap: 3px; height: 14px; margin: 4px 2px 12px; align-items: end; }
 .meter span {
@@ -194,7 +195,7 @@ main {
 
 .list-btn, .add, .wide, .choice, .seg button {
   width: 100%; border-radius: 16px; border: 1px solid var(--line);
-  background: var(--card); padding: 12px 14px; text-align: left;
+  background: var(--card); padding: 12px 14px; text-align: start;
   display: flex; gap: 12px; align-items: center;
 }
 .add { justify-content: center; color: var(--accent); font-weight: 650; margin-bottom: 12px; }
@@ -290,13 +291,13 @@ main {
   background: #101722; color: white; border-radius: 14px; padding: 12px 14px;
   border: 1px solid #2c3850;
 }
-.check { margin-left: auto; color: var(--mint); }
+.check { margin-inline-start: auto; color: var(--mint); }
 .star { border: 0; background: transparent; color: var(--muted); font-size: 18px; }
 .star.on { color: #f0c14a; }
 .tg-row, .srv-row {
   width: 100%; display: flex; gap: 8px; align-items: center;
   background: transparent; border: 0; border-top: 1px solid var(--line);
-  padding: 10px 2px; text-align: left;
+  padding: 10px 2px; text-align: start;
 }
 .grow { flex: 1; }
 .syslog { max-height: 220px; overflow: auto; }

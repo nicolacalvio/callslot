@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Callslot glue around mbelib-neo: 160 PCM samples <-> 9-byte DMR AMBE+2. */
+/* Callslot glue around mbelib-neo for DMR AMBE+2 and P25 IMBE. */
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -120,14 +120,19 @@ CS_API void cs_vocoder_reset(cs_vocoder* voc) {
 
 CS_API const char* cs_mbe_version(void) { return mbe_versionString(); }
 
+static int encode_ambe2450_bits(cs_vocoder* voc, const int16_t pcm[160], char bits[49]) {
+    int status = mbe_encodeAmbe2450ParmsShort(voc->enc, pcm, bits, &voc->enc_cur, &voc->enc_prev);
+    mbe_moveMbeParms(&voc->enc_cur, &voc->enc_prev);
+    return status;
+}
+
 CS_API int cs_encode(cs_vocoder* voc, const int16_t pcm[160], uint8_t ambe[9]) {
     char bits[49];
     char frame[4][24];
     if (!voc || !pcm || !ambe) {
         return -1;
     }
-    int status = mbe_encodeAmbe2450ParmsShort(voc->enc, pcm, bits, &voc->enc_cur, &voc->enc_prev);
-    mbe_moveMbeParms(&voc->enc_cur, &voc->enc_prev);
+    int status = encode_ambe2450_bits(voc, pcm, bits);
     if (status < 0) {
         return status;
     }
@@ -147,4 +152,93 @@ CS_API int cs_decode(cs_vocoder* voc, const uint8_t ambe[9], int16_t pcm[160]) {
     }
     bytes_to_frame(ambe, frame);
     return mbe_processAmbe3600x2450Frame(pcm, NULL, frame, bits, &voc->dec_cur, &voc->dec_prev, &voc->dec_enh);
+}
+
+/* One byte per AMBE2450 parameter bit, in mbelib-neo ambe_d[49] order. */
+CS_API int cs_encode_raw(cs_vocoder* voc, const int16_t pcm[160], uint8_t bits[49]) {
+    if (!voc || !pcm || !bits) {
+        return MBE_STATUS_INVALID_ARGUMENT;
+    }
+    return encode_ambe2450_bits(voc, pcm, (char*)bits);
+}
+
+CS_API int cs_decode_raw(cs_vocoder* voc, const uint8_t bits[49], int16_t pcm[160]) {
+    if (!voc || !bits || !pcm) {
+        return MBE_STATUS_INVALID_ARGUMENT;
+    }
+    return mbe_processAmbe2450Data(pcm, NULL, (const char*)bits, &voc->dec_cur, &voc->dec_prev, &voc->dec_enh);
+}
+
+typedef struct cs_imbe_vocoder {
+    mbe_imbe4400_encoder* enc;
+    mbe_parms enc_cur;
+    mbe_parms enc_prev;
+    mbe_parms enc_unused;
+    mbe_parms dec_cur;
+    mbe_parms dec_prev;
+    mbe_parms dec_enh;
+} cs_imbe_vocoder;
+
+static void init_imbe_parms(cs_imbe_vocoder* voc) {
+    mbe_initMbeParms(&voc->enc_cur, &voc->enc_prev, &voc->enc_unused);
+    mbe_initMbeParms(&voc->dec_cur, &voc->dec_prev, &voc->dec_enh);
+}
+
+CS_API cs_imbe_vocoder* cs_imbe_vocoder_new(void) {
+    cs_imbe_vocoder* voc = (cs_imbe_vocoder*)calloc(1, sizeof(*voc));
+    if (!voc) {
+        return NULL;
+    }
+    voc->enc = mbe_imbe4400EncoderAlloc();
+    if (!voc->enc) {
+        free(voc);
+        return NULL;
+    }
+    init_imbe_parms(voc);
+    return voc;
+}
+
+CS_API void cs_imbe_vocoder_free(cs_imbe_vocoder* voc) {
+    if (!voc) {
+        return;
+    }
+    mbe_imbe4400EncoderFree(voc->enc);
+    free(voc);
+}
+
+CS_API void cs_imbe_vocoder_reset(cs_imbe_vocoder* voc) {
+    if (!voc) {
+        return;
+    }
+    mbe_imbe4400EncoderReset(voc->enc);
+    init_imbe_parms(voc);
+}
+
+/* P25 payloads carry the 88 parameter bits in order, MSB first, without FEC. */
+CS_API int cs_imbe_encode(cs_imbe_vocoder* voc, const int16_t pcm[160], uint8_t imbe[11]) {
+    char bits[88];
+    if (!voc || !pcm || !imbe) {
+        return MBE_STATUS_INVALID_ARGUMENT;
+    }
+    int status = mbe_encodeImbe4400ParmsShort(voc->enc, pcm, bits, &voc->enc_cur, &voc->enc_prev);
+    if (status < 0) {
+        return status;
+    }
+    mbe_moveMbeParms(&voc->enc_cur, &voc->enc_prev);
+    memset(imbe, 0, 11);
+    for (int i = 0; i < 88; ++i) {
+        imbe[i >> 3] |= (uint8_t)((bits[i] & 1) << (7 - (i & 7)));
+    }
+    return 0;
+}
+
+CS_API int cs_imbe_decode(cs_imbe_vocoder* voc, const uint8_t imbe[11], int16_t pcm[160]) {
+    char bits[88];
+    if (!voc || !imbe || !pcm) {
+        return MBE_STATUS_INVALID_ARGUMENT;
+    }
+    for (int i = 0; i < 88; ++i) {
+        bits[i] = (char)((imbe[i >> 3] >> (7 - (i & 7))) & 1);
+    }
+    return mbe_processImbe4400Data(pcm, NULL, bits, &voc->dec_cur, &voc->dec_prev, &voc->dec_enh);
 }

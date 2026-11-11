@@ -18,6 +18,16 @@ fn app() -> Html {
     let state = use_reducer(State::load);
     let log_node = use_node_ref();
 
+    use_effect_with(state.store.settings.language(), |lang| {
+        if let Some(root) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.document_element())
+        {
+            let _ = root.set_attribute("lang", lang.code());
+            let _ = root.set_attribute("dir", lang.direction());
+        }
+    });
+
     {
         let kick = state.air.kick;
         let retry = state

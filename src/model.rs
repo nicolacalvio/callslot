@@ -2,14 +2,9 @@ use gloo_storage::{LocalStorage, Storage};
 use serde::{Deserialize, Serialize};
 
 use crate::glue;
+pub use crate::text::Lang;
 
 pub const STORE_KEY: &str = "callslot.v1";
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Lang {
-    En,
-    It,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme {
@@ -35,6 +30,10 @@ pub enum Net {
     Brandmeister,
     Tgif,
     Ipsc2,
+    M17,
+    P25,
+    Ysf,
+    Fcs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -43,6 +42,20 @@ pub enum Proto {
     #[default]
     Homebrew,
     Odtp,
+    M17,
+    P25,
+    Ysf,
+    Fcs,
+}
+
+impl Proto {
+    pub fn is_dmr(self) -> bool {
+        matches!(self, Self::Homebrew | Self::Odtp)
+    }
+
+    pub fn named_target(self) -> bool {
+        matches!(self, Self::M17 | Self::Ysf | Self::Fcs)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +179,8 @@ pub struct Profile {
     pub server_id: u32,
     pub password: String,
     pub talkgroup_id: Option<u32>,
+    #[serde(default = "default_m17_module")]
+    pub m17_module: char,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,7 +225,9 @@ pub struct Columns {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
-    pub lang: Lang,
+    // Older saves stored English even when the user never selected a language.
+    #[serde(default)]
+    pub language_override: Option<Lang>,
     pub theme: Theme,
     pub contrast: Contrast,
     pub agc_rx: bool,
@@ -336,6 +353,7 @@ pub struct Draft {
     pub password: String,
     pub show_password: bool,
     pub talkgroup_id: Option<u32>,
+    pub m17_module: char,
 }
 
 #[derive(Clone, Default)]
@@ -378,6 +396,7 @@ pub enum Action {
     DraftCall(String),
     DraftId(String),
     DraftEssid(String),
+    DraftM17Module(char),
     DraftPass(String),
     TogglePass,
     DraftServer(u32),
@@ -402,7 +421,7 @@ pub enum Action {
     SetAprsSsid(i8),
     SetAprsStatus(String),
     SetAprsMinutes(u32),
-    SetLang(Lang),
+    SetLang(Option<Lang>),
     SetTheme(Theme),
     SetContrast(Contrast),
     SetPttMode(PttMode),
@@ -484,7 +503,7 @@ pub enum Column {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            lang: Lang::En,
+            language_override: None,
             theme: Theme::Dark,
             contrast: Contrast::Soft,
             agc_rx: true,
@@ -525,6 +544,24 @@ impl Default for Settings {
             aprs_pass: String::new(),
             car_on_load: false,
         }
+    }
+}
+
+impl Settings {
+    pub fn language(&self) -> Lang {
+        self.language_override.unwrap_or_else(|| {
+            web_sys::window()
+                .and_then(|window| {
+                    let navigator = window.navigator();
+                    navigator
+                        .languages()
+                        .iter()
+                        .filter_map(|tag| tag.as_string())
+                        .find_map(|tag| Lang::from_browser_tag(&tag))
+                        .or_else(|| Lang::from_browser_tag(&navigator.language()?))
+                })
+                .unwrap_or(Lang::En)
+        })
     }
 }
 
@@ -695,6 +732,12 @@ impl State {
         self.store.servers.iter().find(|s| s.id == id)
     }
 
+    pub fn active_proto(&self) -> Proto {
+        self.active()
+            .and_then(|profile| self.server(profile.server_id))
+            .map_or(Proto::Homebrew, |server| server.proto)
+    }
+
     pub fn tg(&self, id: u32) -> Option<&Talkgroup> {
         self.store.talkgroups.iter().find(|t| t.id == id)
     }
@@ -732,10 +775,41 @@ impl Draft {
             password: profile.password.clone(),
             show_password: false,
             talkgroup_id: profile.talkgroup_id,
+            m17_module: profile.m17_module,
         }
     }
 
-    pub fn acceptable(&self) -> bool {
+    pub fn acceptable(&self, proto: Proto) -> bool {
+        if matches!(proto, Proto::Ysf | Proto::Fcs) {
+            let callsign = self.callsign.trim();
+            let max = if proto == Proto::Fcs { 6 } else { 10 };
+            return (1..=max).contains(&callsign.len())
+                && callsign.as_bytes()[0].is_ascii_alphanumeric()
+                && callsign
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b"-/.".contains(&ch));
+        }
+        if proto == Proto::M17 {
+            let callsign = self.callsign.trim();
+            return (1..=9).contains(&callsign.len())
+                && callsign.as_bytes()[0].is_ascii_alphanumeric()
+                && callsign
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b"-/.".contains(&ch))
+                && self.m17_module.is_ascii_uppercase();
+        }
+        if proto == Proto::P25 {
+            let callsign = self.callsign.trim();
+            return (1..=10).contains(&callsign.len())
+                && callsign.as_bytes()[0].is_ascii_alphanumeric()
+                && callsign
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b"-/.".contains(&ch))
+                && self
+                    .dmr_id
+                    .parse::<u32>()
+                    .is_ok_and(|id| (1..=0x00ff_ffff).contains(&id));
+        }
         !self.callsign.trim().is_empty()
             && self.dmr_id.len() == 7
             && self.dmr_id.chars().all(|c| c.is_ascii_digit())
@@ -814,14 +888,27 @@ impl State {
             }
             Action::DraftName(v) => self.map_draft(|d| d.name = v),
             Action::DraftCall(v) => self.map_draft(|d| d.callsign = v.to_uppercase()),
-            Action::DraftId(v) => self.map_draft(|d| {
-                d.dmr_id = v.chars().filter(|c| c.is_ascii_digit()).take(7).collect();
-            }),
+            Action::DraftId(v) => {
+                let p25 = self
+                    .draft
+                    .as_ref()
+                    .and_then(|d| self.server(d.server_id))
+                    .is_some_and(|server| server.proto == Proto::P25);
+                let max_digits = if p25 { 8 } else { 7 };
+                self.map_draft(|d| {
+                    d.dmr_id = v
+                        .chars()
+                        .filter(|c| c.is_ascii_digit())
+                        .take(max_digits)
+                        .collect();
+                })
+            }
             Action::DraftEssid(v) => self.map_draft(|d| {
                 d.essid = v.chars().filter(|c| c.is_ascii_digit()).take(2).collect();
             }),
             Action::DraftPass(v) => self.map_draft(|d| d.password = v),
             Action::TogglePass => self.map_draft(|d| d.show_password = !d.show_password),
+            Action::DraftM17Module(module) => self.map_draft(|d| d.m17_module = module),
             Action::DraftServer(id) => {
                 self.tap();
                 self.map_draft(|d| d.server_id = id);
@@ -959,7 +1046,7 @@ impl State {
             }
             Action::SetLang(lang) => {
                 self.tap();
-                self.store.settings.lang = lang;
+                self.store.settings.language_override = lang;
                 true
             }
             Action::SetTheme(theme) => {
@@ -1176,6 +1263,7 @@ impl State {
             password: String::new(),
             show_password: false,
             talkgroup_id: None,
+            m17_module: default_m17_module(),
         }
     }
 
@@ -1189,8 +1277,15 @@ impl State {
         let Some(draft) = self.draft.clone() else {
             return false;
         };
-        if !draft.acceptable() {
-            self.notice = Some(Note::NameNeeded);
+        let proto = self
+            .server(draft.server_id)
+            .map_or(Proto::Homebrew, |server| server.proto);
+        if !draft.acceptable(proto) {
+            self.notice = Some(if proto == Proto::M17 {
+                Note::NeedProfile
+            } else {
+                Note::NameNeeded
+            });
             return false;
         }
         self.tap();
@@ -1205,6 +1300,12 @@ impl State {
             }
         };
         if let Some(id) = draft.id {
+            if self.store.connected
+                && self.store.active_profile == Some(id)
+                && (!self.active_proto().is_dmr() || !proto.is_dmr())
+            {
+                self.hangup();
+            }
             if let Some(profile) = self.store.profiles.iter_mut().find(|p| p.id == id) {
                 profile.name = name;
                 profile.callsign = draft.callsign.trim().to_string();
@@ -1213,8 +1314,9 @@ impl State {
                 profile.server_id = draft.server_id;
                 profile.password = draft.password;
                 profile.talkgroup_id = draft.talkgroup_id;
+                profile.m17_module = draft.m17_module;
             }
-            if self.store.active_profile == Some(id) {
+            if self.store.active_profile == Some(id) && proto.is_dmr() {
                 if let Some(tg_id) = draft.talkgroup_id {
                     self.apply_group_target(tg_id);
                 }
@@ -1230,6 +1332,7 @@ impl State {
                 server_id: draft.server_id,
                 password: draft.password,
                 talkgroup_id: draft.talkgroup_id,
+                m17_module: draft.m17_module,
             });
             if self.store.active_profile.is_none() {
                 self.store.active_profile = Some(id);
@@ -1248,11 +1351,54 @@ impl State {
             .iter()
             .find(|profile| profile.id == id)
             .ok_or(Note::NeedProfile)?;
-        let tg_id = profile.talkgroup_id.ok_or(Note::NeedTg)?;
-        let tg = self.tg(tg_id).ok_or(Note::NeedTg)?;
         let server = self.server(profile.server_id).ok_or(Note::NeedHost)?;
         let (host, port) = split_master(&server.address).ok_or(Note::NeedHost)?;
         let settings = &self.store.settings;
+        if server.proto == Proto::M17 {
+            return Ok(serde_json::json!({
+                "op": "open",
+                "proto": "m17",
+                "host": host,
+                "port": port,
+                "callsign": profile.callsign,
+                "reflector": server.name_key,
+                "module": profile.m17_module,
+                "rx_db": settings.rx_gain,
+                "tx_db": settings.tx_gain,
+                "muted": settings.speaker_muted,
+            })
+            .to_string());
+        }
+        if server.proto == Proto::P25 {
+            return Ok(serde_json::json!({
+                "op": "open",
+                "proto": "p25",
+                "host": host,
+                "port": port,
+                "callsign": profile.callsign,
+                "dmr_id": profile.dmr_id,
+                "dst": P25_HRV_TG,
+                "rx_db": settings.rx_gain,
+                "tx_db": settings.tx_gain,
+                "muted": settings.speaker_muted,
+            })
+            .to_string());
+        }
+        if matches!(server.proto, Proto::Ysf | Proto::Fcs) {
+            return Ok(serde_json::json!({
+                "op": "open",
+                "proto": server.proto,
+                "host": host,
+                "port": port,
+                "callsign": profile.callsign,
+                "rx_db": settings.rx_gain,
+                "tx_db": settings.tx_gain,
+                "muted": settings.speaker_muted,
+            })
+            .to_string());
+        }
+        let tg_id = profile.talkgroup_id.ok_or(Note::NeedTg)?;
+        let tg = self.tg(tg_id).ok_or(Note::NeedTg)?;
         let positioned = crate::geo::locator_center(&settings.aprs_locator).is_some();
         let aprs = if settings.aprs_on
             && positioned
@@ -1298,18 +1444,35 @@ impl State {
         let Some(profile) = self.store.profiles.iter().find(|p| p.id == id).cloned() else {
             return false;
         };
-        let Some(tg_id) = profile.talkgroup_id else {
+        let reflector_target =
+            self.server(profile.server_id)
+                .and_then(|server| match server.proto {
+                    Proto::M17 => Some((format!("{} {}", server.name_key, profile.m17_module), 0)),
+                    Proto::P25 => Some((format!("TG {P25_HRV_TG}"), P25_HRV_TG)),
+                    Proto::Ysf | Proto::Fcs => Some((server.name_key.clone(), 0)),
+                    _ => None,
+                });
+        if reflector_target.is_none() && profile.talkgroup_id.is_none() {
             self.notice = Some(Note::NeedTg);
             return false;
-        };
+        }
         self.end_tx(false);
         self.end_rx();
         self.store.active_profile = Some(id);
         self.store.connected = true;
         self.store.connected_at = Some(self.clock());
-        self.apply_group_target(tg_id);
+        if let Some((label, number)) = reflector_target {
+            self.store.target = Some(Target {
+                kind: TargetKind::Group,
+                id: 0,
+                label,
+                number,
+            });
+        } else if let Some(tg_id) = profile.talkgroup_id {
+            self.apply_group_target(tg_id);
+        }
         self.sys("connect");
-        if self.store.settings.open_tg {
+        if self.store.settings.open_tg && self.active_proto().is_dmr() {
             self.open_target();
         }
         if self.store.settings.connection_alert {
@@ -1512,6 +1675,18 @@ impl State {
         }
     }
 
+    fn air_target_label(&self, dst: u32) -> String {
+        if self.active_proto().named_target() {
+            return self
+                .store
+                .target
+                .as_ref()
+                .map(|target| target.label.clone())
+                .unwrap_or_default();
+        }
+        dst.to_string()
+    }
+
     fn hear(&mut self, src: u32, dst: u32, network_call: &str) -> bool {
         if self.air.tx_started.is_some() {
             return false;
@@ -1519,7 +1694,7 @@ impl State {
         let network_call = normalize_callsign(network_call);
         let (mut callsign, name) = if src == 0 {
             (
-                crate::text::t(self.store.settings.lang)
+                crate::text::t(self.store.settings.language())
                     .unknown_caller
                     .into(),
                 String::new(),
@@ -1551,7 +1726,7 @@ impl State {
             at_ms: started,
             callsign: callsign.clone(),
             name: name.clone(),
-            target: dst.to_string(),
+            target: self.air_target_label(dst),
             dur_secs: 0,
             mine: false,
             country: country.clone(),
@@ -1588,7 +1763,7 @@ impl State {
             .iter()
             .find(|row| row.dmr_id == id)
             .map_or("", |row| row.country.as_str());
-        crate::country::label(id, country, self.store.settings.lang)
+        crate::country::label(id, country, self.store.settings.language())
     }
 
     fn lookup_id(&self, id: u32) -> (String, String) {
@@ -1692,7 +1867,7 @@ impl State {
             .as_ref()
             .filter(|target| target.kind == TargetKind::Group && target.number != 4000)
         {
-            if self.air.live && !self.air.odtp {
+            if self.air.live && !self.air.odtp && self.active_proto().is_dmr() {
                 glue::air_control(
                     serde_json::json!({"op":"burst","dst":target.number,"why":"open"}),
                 );
@@ -1714,7 +1889,11 @@ impl State {
     }
 
     fn start_scan(&mut self) -> bool {
-        if !self.air.live || self.air.odtp || self.air.tx_started.is_some() || self.air.rx.is_some()
+        if !self.air.live
+            || self.air.odtp
+            || !self.active_proto().is_dmr()
+            || self.air.tx_started.is_some()
+            || self.air.rx.is_some()
         {
             self.notice = Some(Note::ScanLive);
             return false;
@@ -2039,7 +2218,7 @@ impl State {
                 .store
                 .target
                 .as_ref()
-                .map(|t| t.number.to_string())
+                .map(|t| self.air_target_label(t.number))
                 .unwrap_or_default();
             self.push_log(LogRow {
                 at_ms: started,
@@ -2148,10 +2327,11 @@ impl State {
         let index = (self.air.rng as usize) % NAMES.len();
         let planned = 4000.0 + (self.air.rng % 7000) as f64;
         let callsign = NAMES[index].to_string();
-        let person = match self.store.settings.lang {
-            Lang::It => format!("Esercizio {}", index + 1),
-            Lang::En => format!("Exercise {}", index + 1),
-        };
+        let person = format!(
+            "{} {}",
+            crate::text::t(self.store.settings.language()).exercise,
+            index + 1
+        );
         let target = self
             .store
             .target
@@ -2435,7 +2615,32 @@ const MASTER_PRESETS: &[(u32, &str, &str, Net)] = &[
         "ipsc2-dl-hotspot.xreflector.net:55555",
         Net::Ipsc2,
     ),
+    (5, "M17-M17", "m17.openquad.net:17000", Net::M17),
+    (
+        6,
+        "Ham Radio Village · TG 478",
+        "urf.hamvillage.org:41000",
+        Net::P25,
+    ),
+    (
+        7,
+        "US Ham Vill · YSF 74306",
+        "urf.hamvillage.org:42000",
+        Net::Ysf,
+    ),
+    (
+        8,
+        "FCS00299 · Echo",
+        "fcs002.xreflector.net:62500",
+        Net::Fcs,
+    ),
 ];
+
+pub const P25_HRV_TG: u32 = 478;
+
+fn default_m17_module() -> char {
+    'A'
+}
 
 impl Server {
     pub fn is_preset(&self) -> bool {
@@ -2453,10 +2658,13 @@ fn builtin_servers() -> Vec<Server> {
             name_key: name_key.into(),
             address: address.into(),
             net,
-            proto: if net == Net::Brandmeister {
-                Proto::Odtp
-            } else {
-                Proto::Homebrew
+            proto: match net {
+                Net::Brandmeister => Proto::Odtp,
+                Net::M17 => Proto::M17,
+                Net::P25 => Proto::P25,
+                Net::Ysf => Proto::Ysf,
+                Net::Fcs => Proto::Fcs,
+                _ => Proto::Homebrew,
             },
         })
         .collect()
@@ -2492,7 +2700,11 @@ mod tests {
         assert!(store.servers[0].proto == Proto::Odtp);
         assert!(store.servers[1].proto == Proto::Odtp);
         assert!(store.servers[2].proto == Proto::Homebrew);
-        assert_eq!(store.servers[4].address, "31.14.134.183:62031");
+        assert!(store
+            .servers
+            .iter()
+            .any(|s| s.address == "31.14.134.183:62031"));
+        assert!(store.servers.iter().any(|s| s.proto == Proto::M17));
     }
 }
 

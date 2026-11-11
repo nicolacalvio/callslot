@@ -9,8 +9,15 @@ services:
       CALLSLOT_BIND: 0.0.0.0:8770
       CALLSLOT_VOCODER: /usr/local/lib/libcallslot-vocoder.so
       CALLSLOT_MASTERS: brandmeister.network,tgif.network,ipsc2.net,opendmr.net,xreflector.net
+      CALLSLOT_USAGE_LOG: /var/log/callslot/usage.csv
+    volumes:
+      - usage:/var/log/callslot
     networks:
       - orarioo
+
+volumes:
+  usage:
+    name: callslot-usage
 
 networks:
   orarioo:

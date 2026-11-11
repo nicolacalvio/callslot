@@ -16,12 +16,13 @@ RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 \
+    && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 libcodec2-1.0 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/air/target/release/callslot-air /usr/local/bin/callslot-air
 COPY --from=build /src/air/target/vocoder/libcallslot-vocoder.so /usr/local/lib/libcallslot-vocoder.so
 ENV CALLSLOT_BIND=0.0.0.0:8770
 ENV CALLSLOT_VOCODER=/usr/local/lib/libcallslot-vocoder.so
 EXPOSE 8770
+RUN install -d -m 0700 -o nobody -g nogroup /var/log/callslot
 USER nobody
 ENTRYPOINT ["/usr/local/bin/callslot-air"]

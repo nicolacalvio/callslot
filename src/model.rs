@@ -34,6 +34,14 @@ pub enum Net {
     P25,
     Ysf,
     Fcs,
+    YsfVw,
+    FcsVw,
+    Nxdn,
+    Ref,
+    Xrf,
+    Dcs,
+    Iax2,
+    EchoLink,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -46,6 +54,14 @@ pub enum Proto {
     P25,
     Ysf,
     Fcs,
+    YsfVw,
+    FcsVw,
+    Nxdn,
+    Ref,
+    Xrf,
+    Dcs,
+    Iax2,
+    Echolink,
 }
 
 impl Proto {
@@ -54,7 +70,26 @@ impl Proto {
     }
 
     pub fn named_target(self) -> bool {
-        matches!(self, Self::M17 | Self::Ysf | Self::Fcs)
+        self.has_module() || self.is_fusion() || self.has_node()
+    }
+
+    pub fn has_node(self) -> bool {
+        matches!(self, Self::Iax2 | Self::Echolink)
+    }
+
+    pub fn has_module(self) -> bool {
+        matches!(self, Self::M17 | Self::Ref | Self::Xrf | Self::Dcs)
+    }
+
+    pub fn is_fusion(self) -> bool {
+        matches!(self, Self::Ysf | Self::Fcs | Self::YsfVw | Self::FcsVw)
+    }
+
+    pub fn shares_endpoints(self, other: Self) -> bool {
+        self == other
+            || (self.is_fusion() && other.is_fusion())
+            || (matches!(self, Self::Ref | Self::Xrf | Self::Dcs)
+                && matches!(other, Self::Ref | Self::Xrf | Self::Dcs))
     }
 }
 
@@ -72,7 +107,7 @@ pub enum Screen {
     Radio,
     Profiles,
     EditProfile,
-    PickServer,
+    PickServer(Option<Proto>),
     PickTalkgroup,
     Settings,
     Audio,
@@ -87,12 +122,15 @@ pub enum Screen {
     About,
     Car,
     Map,
+    Monitor,
+    DmrSms,
 }
 
 #[derive(Clone, PartialEq)]
 pub enum Dialog {
     Columns,
     Target,
+    Endpoint(char),
     BindKey,
     BackgroundPtt,
     DeleteProfile(u32),
@@ -104,6 +142,7 @@ pub enum Note {
     Busy,
     NeedProfile,
     NeedTg,
+    NeedEndpoint,
     Saved,
     Deleted,
     Copied,
@@ -140,6 +179,73 @@ pub struct Server {
     pub net: Net,
     #[serde(default)]
     pub proto: Proto,
+    /// Room, reflector or talkgroup the catalog entry links to (FCS room, REF001, P25 TGâ€¦).
+    #[serde(default)]
+    pub target: String,
+}
+
+impl Server {
+    /// Talkgroup a P25 or NXDN endpoint carries.
+    pub fn target_tg(&self) -> u32 {
+        self.target
+            .parse()
+            .ok()
+            .filter(|&tg| tg > 0)
+            .unwrap_or(match self.proto {
+                Proto::Nxdn => NXDN_HRV_TG,
+                _ => P25_HRV_TG,
+            })
+    }
+
+    /// Short name used for the Home destination.
+    pub fn short_name(&self) -> &str {
+        if self.target.is_empty() || self.proto.is_fusion() {
+            &self.name_key
+        } else {
+            &self.target
+        }
+    }
+}
+
+/// Public masters, reflectors and rooms bundled from the DroidStar and BrandMeister lists.
+/// They are not saved in the browser store: their IDs have the high bit set.
+pub fn catalog_servers() -> &'static [Server] {
+    static CATALOG: std::sync::OnceLock<Vec<Server>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        crate::radio_catalog::entries()
+            .filter_map(|entry| {
+                let (net, proto) = match entry.protocol {
+                    "odtp" => (Net::Brandmeister, Proto::Odtp),
+                    "ysf" => (Net::Ysf, Proto::Ysf),
+                    "ysfvw" => (Net::YsfVw, Proto::YsfVw),
+                    "fcs" => (Net::Fcs, Proto::Fcs),
+                    "fcsvw" => (Net::FcsVw, Proto::FcsVw),
+                    "ref" => (Net::Ref, Proto::Ref),
+                    "xrf" => (Net::Xrf, Proto::Xrf),
+                    "dcs" => (Net::Dcs, Proto::Dcs),
+                    "m17" => (Net::M17, Proto::M17),
+                    "p25" => (Net::P25, Proto::P25),
+                    "nxdn" => (Net::Nxdn, Proto::Nxdn),
+                    _ => return None,
+                };
+                Some(Server {
+                    id: entry.id,
+                    name_key: entry.name.into(),
+                    address: format!("{}:{}", entry.host, entry.port),
+                    net,
+                    proto,
+                    target: entry.target.into(),
+                })
+            })
+            .collect()
+    })
+}
+
+/// BrandMeister talkgroup name from the bundled catalog.
+pub fn catalog_tg_name(number: u32) -> Option<&'static str> {
+    crate::radio_catalog::talkgroups()
+        .find(|&(tg, _)| tg == number)
+        .map(|(_, name)| name)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -181,6 +287,10 @@ pub struct Profile {
     pub talkgroup_id: Option<u32>,
     #[serde(default = "default_m17_module")]
     pub m17_module: char,
+    #[serde(default = "default_nxdn_ran")]
+    pub nxdn_ran: u8,
+    #[serde(default)]
+    pub iax_address: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +382,8 @@ pub struct Settings {
     pub aprs_pass: String,
     #[serde(default)]
     pub car_on_load: bool,
+    #[serde(default)]
+    pub qso_share: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -342,6 +454,22 @@ pub struct AprsMsg {
     pub text: String,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct AprsStation {
+    pub call: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub symbol: String,
+    pub heard_ms: f64,
+}
+
+#[derive(Clone)]
+pub struct DmrSms {
+    pub peer: u32,
+    pub text: String,
+    pub outgoing: bool,
+}
+
 #[derive(Clone)]
 pub struct Draft {
     pub id: Option<u32>,
@@ -354,6 +482,8 @@ pub struct Draft {
     pub show_password: bool,
     pub talkgroup_id: Option<u32>,
     pub m17_module: char,
+    pub nxdn_ran: u8,
+    pub iax_address: String,
 }
 
 #[derive(Clone, Default)]
@@ -378,6 +508,13 @@ pub struct State {
     pub notice: Option<Note>,
     pub mic_ok: Option<bool>,
     pub aprs_log: Vec<AprsMsg>,
+    pub aprs_stations: std::rc::Rc<Vec<AprsStation>>,
+    pub qso_stations: std::rc::Rc<Vec<AprsStation>>,
+    pub sms_log: Vec<DmrSms>,
+    pub sms_to: String,
+    pub sms_text: String,
+    pub sms_pending: bool,
+    pub sms_result: Option<bool>,
     pub aprs_to: String,
     pub aprs_text: String,
     pub car_dim: bool,
@@ -397,8 +534,11 @@ pub enum Action {
     DraftId(String),
     DraftEssid(String),
     DraftM17Module(char),
+    DraftNxdnRan(u8),
+    DraftIaxAddress(String),
     DraftPass(String),
     TogglePass,
+    FilterServers(Proto),
     DraftServer(u32),
     DraftTg(Option<u32>),
     SaveDraft,
@@ -407,6 +547,12 @@ pub enum Action {
     ConfirmDelete,
     ToggleFav(u32),
     SelectLiveTg(u32),
+    OpenEndpoint(u32),
+    SelectEndpoint {
+        server_id: u32,
+        module: char,
+        node: Option<u32>,
+    },
     SelectPrivate(u32, String),
     DialPrivate,
     SetQuery(String),
@@ -455,6 +601,9 @@ pub enum Action {
     SetAprsLocator(String),
     SetAprsPass(String),
     SetAprsTo(String),
+    SetSmsTo(String),
+    SetSmsText(String),
+    SendSms,
     SetAprsText(String),
     SendAprs,
     CarPtt,
@@ -462,7 +611,10 @@ pub enum Action {
     SetCarDim(bool),
     AirOpening(u32),
     AirOnline(u32),
-    AirFailed { id: u32, message: String },
+    AirFailed {
+        id: u32,
+        message: String,
+    },
     AirEvent(String),
 }
 
@@ -482,6 +634,7 @@ pub enum Toggle {
     OpenTg,
     Unlink,
     Aprs,
+    QsoShare,
     Persistent,
     Incoming,
     ConnAlert,
@@ -543,6 +696,7 @@ impl Default for Settings {
             aprs_locator: String::new(),
             aprs_pass: String::new(),
             car_on_load: false,
+            qso_share: false,
         }
     }
 }
@@ -645,11 +799,15 @@ impl Store {
             self.servers = builtin_servers();
         } else {
             for builtin in builtin_servers() {
-                if let Some(existing) = self
-                    .servers
-                    .iter_mut()
-                    .find(|server| server.name_key == builtin.name_key)
-                {
+                if let Some(existing) = self.servers.iter_mut().find(|server| {
+                    server.name_key == builtin.name_key
+                        || (server.id == builtin.id
+                            && matches!(
+                                (server.id, server.name_key.as_str()),
+                                (8, "FCS00299 Â· Echo") | (10, "FCS00299 Â· Echo VW")
+                            ))
+                }) {
+                    existing.name_key = builtin.name_key;
                     existing.address = builtin.address;
                     existing.net = builtin.net;
                     existing.proto = builtin.proto;
@@ -698,6 +856,13 @@ impl State {
             notice: None,
             mic_ok: None,
             aprs_log: Vec::new(),
+            aprs_stations: std::rc::Rc::default(),
+            qso_stations: std::rc::Rc::default(),
+            sms_log: Vec::new(),
+            sms_to: String::new(),
+            sms_text: String::new(),
+            sms_pending: false,
+            sms_result: None,
             aprs_to: String::new(),
             aprs_text: String::new(),
             car_dim: false,
@@ -729,13 +894,59 @@ impl State {
     }
 
     pub fn server(&self, id: u32) -> Option<&Server> {
-        self.store.servers.iter().find(|s| s.id == id)
+        self.store
+            .servers
+            .iter()
+            .find(|s| s.id == id)
+            .or_else(|| catalog_servers().iter().find(|s| s.id == id))
+    }
+
+    /// Saved servers followed by the bundled catalog.
+    pub fn all_servers(&self) -> impl Iterator<Item = &Server> {
+        self.store.servers.iter().chain(catalog_servers())
     }
 
     pub fn active_proto(&self) -> Proto {
         self.active()
             .and_then(|profile| self.server(profile.server_id))
             .map_or(Proto::Homebrew, |server| server.proto)
+    }
+
+    pub fn endpoint_target(&self, profile: &Profile) -> Option<Target> {
+        let server = self.server(profile.server_id)?;
+        let (label, number) = match server.proto {
+            proto if proto.has_module() => {
+                (format!("{} {}", server.short_name(), profile.m17_module), 0)
+            }
+            Proto::P25 | Proto::Nxdn => {
+                let tg = server.target_tg();
+                (format!("TG {tg}"), tg)
+            }
+            proto if proto.has_node() => {
+                let name = if proto == Proto::Iax2 {
+                    "AllStar"
+                } else {
+                    "EchoLink"
+                };
+                if profile.dmr_id == 0 {
+                    (name.into(), 0)
+                } else {
+                    (format!("{name} {}", profile.dmr_id), profile.dmr_id)
+                }
+            }
+            proto if proto.is_fusion() => (server.name_key.clone(), 0),
+            _ => return None,
+        };
+        Some(Target {
+            kind: TargetKind::Group,
+            id: 0,
+            label,
+            number,
+        })
+    }
+
+    pub fn sms_available(&self) -> bool {
+        self.air.live && self.active_proto() == Proto::Homebrew
     }
 
     pub fn tg(&self, id: u32) -> Option<&Talkgroup> {
@@ -776,13 +987,19 @@ impl Draft {
             show_password: false,
             talkgroup_id: profile.talkgroup_id,
             m17_module: profile.m17_module,
+            nxdn_ran: profile.nxdn_ran,
+            iax_address: profile.iax_address.clone(),
         }
     }
 
     pub fn acceptable(&self, proto: Proto) -> bool {
-        if matches!(proto, Proto::Ysf | Proto::Fcs) {
+        if proto.is_fusion() {
             let callsign = self.callsign.trim();
-            let max = if proto == Proto::Fcs { 6 } else { 10 };
+            let max = if matches!(proto, Proto::Fcs | Proto::FcsVw) {
+                6
+            } else {
+                10
+            };
             return (1..=max).contains(&callsign.len())
                 && callsign.as_bytes()[0].is_ascii_alphanumeric()
                 && callsign
@@ -798,8 +1015,42 @@ impl Draft {
                     .all(|ch| ch.is_ascii_alphanumeric() || b"-/.".contains(&ch))
                 && self.m17_module.is_ascii_uppercase();
         }
-        if proto == Proto::P25 {
+        if proto.has_module() {
+            let call = self.callsign.trim();
+            return (3..=7).contains(&call.len())
+                && call.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && self.m17_module.is_ascii_uppercase();
+        }
+        if proto == Proto::Iax2 {
+            let call = self.callsign.trim();
+            return (1..=16).contains(&call.len())
+                && call
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-/".contains(&byte))
+                && split_master(&self.iax_address, 4569).is_some()
+                && (self.dmr_id.is_empty() || self.dmr_id.parse::<u32>().is_ok())
+                && self.password.len() >= 24;
+        }
+        if proto == Proto::Echolink {
+            let call = self.callsign.trim();
+            let base = call
+                .strip_suffix("-L")
+                .or_else(|| call.strip_suffix("-R"))
+                .unwrap_or(call);
+            return (3..=7).contains(&base.len())
+                && base.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && base.bytes().any(|byte| byte.is_ascii_digit())
+                && base.bytes().any(|byte| byte.is_ascii_alphabetic())
+                && (self.dmr_id.is_empty() || self.dmr_id.parse::<u32>().is_ok())
+                && !self.password.trim().is_empty();
+        }
+        if matches!(proto, Proto::P25 | Proto::Nxdn) {
             let callsign = self.callsign.trim();
+            let max_id = if proto == Proto::Nxdn {
+                u32::from(u16::MAX)
+            } else {
+                0x00ff_ffff
+            };
             return (1..=10).contains(&callsign.len())
                 && callsign.as_bytes()[0].is_ascii_alphanumeric()
                 && callsign
@@ -808,7 +1059,8 @@ impl Draft {
                 && self
                     .dmr_id
                     .parse::<u32>()
-                    .is_ok_and(|id| (1..=0x00ff_ffff).contains(&id));
+                    .is_ok_and(|id| (1..=max_id).contains(&id))
+                && (proto != Proto::Nxdn || self.nxdn_ran <= 63);
         }
         !self.callsign.trim().is_empty()
             && self.dmr_id.len() == 7
@@ -889,12 +1141,17 @@ impl State {
             Action::DraftName(v) => self.map_draft(|d| d.name = v),
             Action::DraftCall(v) => self.map_draft(|d| d.callsign = v.to_uppercase()),
             Action::DraftId(v) => {
-                let p25 = self
+                let proto = self
                     .draft
                     .as_ref()
                     .and_then(|d| self.server(d.server_id))
-                    .is_some_and(|server| server.proto == Proto::P25);
-                let max_digits = if p25 { 8 } else { 7 };
+                    .map(|server| server.proto);
+                let max_digits = match proto {
+                    Some(Proto::P25) => 8,
+                    Some(Proto::Nxdn) => 5,
+                    Some(Proto::Iax2 | Proto::Echolink) => 10,
+                    _ => 7,
+                };
                 self.map_draft(|d| {
                     d.dmr_id = v
                         .chars()
@@ -909,10 +1166,19 @@ impl State {
             Action::DraftPass(v) => self.map_draft(|d| d.password = v),
             Action::TogglePass => self.map_draft(|d| d.show_password = !d.show_password),
             Action::DraftM17Module(module) => self.map_draft(|d| d.m17_module = module),
+            Action::DraftNxdnRan(ran) => self.map_draft(|d| d.nxdn_ran = ran),
+            Action::DraftIaxAddress(address) => self.map_draft(|d| d.iax_address = address),
+            Action::FilterServers(proto) => {
+                if let Some(Screen::PickServer(selected)) = self.screen.last_mut() {
+                    *selected = Some(proto);
+                    self.query.clear();
+                }
+                false
+            }
             Action::DraftServer(id) => {
                 self.tap();
                 self.map_draft(|d| d.server_id = id);
-                if self.top() == Screen::PickServer {
+                if matches!(self.top(), Screen::PickServer(_)) {
                     self.screen.pop();
                 }
                 false
@@ -986,6 +1252,12 @@ impl State {
                 true
             }
             Action::SelectLiveTg(id) => self.select_live_tg(id),
+            Action::OpenEndpoint(id) => self.open_endpoint(id),
+            Action::SelectEndpoint {
+                server_id,
+                module,
+                node,
+            } => self.select_endpoint(server_id, module, node),
             Action::SelectPrivate(id, label) => {
                 return self.select_private(id, label);
             }
@@ -996,7 +1268,13 @@ impl State {
             }
             Action::OpenDialog(dialog) => {
                 self.tap();
-                self.query.clear();
+                // Changing the module keeps the reflector search.
+                if !matches!(
+                    (&self.dialog, &dialog),
+                    (Some(Dialog::Endpoint(_)), Dialog::Endpoint(_))
+                ) {
+                    self.query.clear();
+                }
                 self.dialog = Some(dialog);
                 false
             }
@@ -1213,6 +1491,15 @@ impl State {
                     .to_ascii_uppercase();
                 false
             }
+            Action::SetSmsTo(value) => {
+                self.sms_to = value.chars().filter(char::is_ascii_digit).take(8).collect();
+                false
+            }
+            Action::SetSmsText(value) => {
+                self.sms_text = value.chars().take(747).collect();
+                false
+            }
+            Action::SendSms => self.send_sms(),
             Action::SetAprsText(v) => {
                 self.aprs_text = v.chars().filter(|ch| !ch.is_control()).take(67).collect();
                 false
@@ -1264,6 +1551,8 @@ impl State {
             show_password: false,
             talkgroup_id: None,
             m17_module: default_m17_module(),
+            nxdn_ran: default_nxdn_ran(),
+            iax_address: String::new(),
         }
     }
 
@@ -1315,6 +1604,8 @@ impl State {
                 profile.password = draft.password;
                 profile.talkgroup_id = draft.talkgroup_id;
                 profile.m17_module = draft.m17_module;
+                profile.nxdn_ran = draft.nxdn_ran;
+                profile.iax_address = draft.iax_address;
             }
             if self.store.active_profile == Some(id) && proto.is_dmr() {
                 if let Some(tg_id) = draft.talkgroup_id {
@@ -1333,6 +1624,8 @@ impl State {
                 password: draft.password,
                 talkgroup_id: draft.talkgroup_id,
                 m17_module: draft.m17_module,
+                nxdn_ran: draft.nxdn_ran,
+                iax_address: draft.iax_address,
             });
             if self.store.active_profile.is_none() {
                 self.store.active_profile = Some(id);
@@ -1352,91 +1645,74 @@ impl State {
             .find(|profile| profile.id == id)
             .ok_or(Note::NeedProfile)?;
         let server = self.server(profile.server_id).ok_or(Note::NeedHost)?;
-        let (host, port) = split_master(&server.address).ok_or(Note::NeedHost)?;
-        let settings = &self.store.settings;
-        if server.proto == Proto::M17 {
-            return Ok(serde_json::json!({
-                "op": "open",
-                "proto": "m17",
-                "host": host,
-                "port": port,
-                "callsign": profile.callsign,
-                "reflector": server.name_key,
-                "module": profile.m17_module,
-                "rx_db": settings.rx_gain,
-                "tx_db": settings.tx_gain,
-                "muted": settings.speaker_muted,
-            })
-            .to_string());
-        }
-        if server.proto == Proto::P25 {
-            return Ok(serde_json::json!({
-                "op": "open",
-                "proto": "p25",
-                "host": host,
-                "port": port,
-                "callsign": profile.callsign,
-                "dmr_id": profile.dmr_id,
-                "dst": P25_HRV_TG,
-                "rx_db": settings.rx_gain,
-                "tx_db": settings.tx_gain,
-                "muted": settings.speaker_muted,
-            })
-            .to_string());
-        }
-        if matches!(server.proto, Proto::Ysf | Proto::Fcs) {
-            return Ok(serde_json::json!({
-                "op": "open",
-                "proto": server.proto,
-                "host": host,
-                "port": port,
-                "callsign": profile.callsign,
-                "rx_db": settings.rx_gain,
-                "tx_db": settings.tx_gain,
-                "muted": settings.speaker_muted,
-            })
-            .to_string());
-        }
-        let tg_id = profile.talkgroup_id.ok_or(Note::NeedTg)?;
-        let tg = self.tg(tg_id).ok_or(Note::NeedTg)?;
-        let positioned = crate::geo::locator_center(&settings.aprs_locator).is_some();
-        let aprs = if settings.aprs_on
-            && positioned
-            && !settings.aprs_pass.trim().is_empty()
-            && !profile.callsign.trim().is_empty()
-        {
-            Some(serde_json::json!({
-                "on": true,
-                "callsign": profile.callsign,
-                "passcode": settings.aprs_pass,
-                "ssid": settings.aprs_ssid,
-                "comment": settings.aprs_status,
-                "icon": aprs_icon_name(settings.aprs_icon),
-                "minutes": settings.aprs_minutes,
-            }))
+        let address = if server.proto == Proto::Iax2 {
+            profile.iax_address.as_str()
         } else {
-            None
+            server.address.as_str()
         };
-        Ok(serde_json::json!({
-            "op": "open",
-            "host": host,
-            "port": port,
-            "proto": if server.proto == Proto::Odtp { "odtp" } else { "homebrew" },
-            "dmr_id": profile.dmr_id,
-            "essid": profile.essid,
-            "password": profile.password,
-            "callsign": profile.callsign,
-            "dst": tg.number,
-            "slot": 2,
-            "cc": 1,
-            "private": is_parrot(server.net, tg.number),
-            "rx_db": settings.rx_gain,
-            "tx_db": settings.tx_gain,
-            "muted": settings.speaker_muted,
-            "locator": settings.aprs_locator,
-            "aprs": aprs,
-        })
-        .to_string())
+        let default_port = if server.proto == Proto::Iax2 {
+            4569
+        } else {
+            62030
+        };
+        let (host, port) = split_master(address, default_port).ok_or(Note::NeedHost)?;
+        let settings = &self.store.settings;
+        let positioned = crate::geo::locator_center(&settings.aprs_locator).is_some();
+        let aprs =
+            (settings.aprs_on && positioned && !settings.aprs_pass.trim().is_empty()).then(|| {
+                serde_json::json!({
+                    "on": true, "callsign": profile.callsign, "passcode": settings.aprs_pass,
+                    "ssid": settings.aprs_ssid, "comment": settings.aprs_status,
+                    "icon": aprs_icon_name(settings.aprs_icon), "minutes": settings.aprs_minutes,
+                })
+            });
+        let mut request = serde_json::json!({
+            "op": "open", "host": host, "port": port, "proto": server.proto,
+            "callsign": profile.callsign, "rx_db": settings.rx_gain,
+            "tx_db": settings.tx_gain, "muted": settings.speaker_muted,
+            "locator": settings.aprs_locator, "aprs": aprs,
+        });
+        match server.proto {
+            Proto::M17 => {
+                request["reflector"] = serde_json::json!(server.short_name());
+                request["module"] = serde_json::json!(profile.m17_module);
+            }
+            Proto::Ref | Proto::Xrf | Proto::Dcs => {
+                request["module"] = serde_json::json!(profile.m17_module);
+                request["target"] = serde_json::json!(server.target);
+            }
+            Proto::P25 | Proto::Nxdn => {
+                request["dmr_id"] = serde_json::json!(profile.dmr_id);
+                request["dst"] = serde_json::json!(server.target_tg());
+                if server.proto == Proto::Nxdn {
+                    request["ran"] = serde_json::json!(profile.nxdn_ran);
+                }
+            }
+            Proto::Iax2 | Proto::Echolink => {
+                if profile.dmr_id == 0 {
+                    return Err(Note::NeedEndpoint);
+                }
+                request["dst"] = serde_json::json!(profile.dmr_id);
+                request["password"] = serde_json::json!(profile.password);
+            }
+            Proto::Homebrew | Proto::Odtp => {
+                let tg = profile
+                    .talkgroup_id
+                    .and_then(|id| self.tg(id))
+                    .ok_or(Note::NeedTg)?;
+                request["dmr_id"] = serde_json::json!(profile.dmr_id);
+                request["essid"] = serde_json::json!(profile.essid);
+                request["password"] = serde_json::json!(profile.password);
+                request["dst"] = serde_json::json!(tg.number);
+                request["slot"] = serde_json::json!(2);
+                request["cc"] = serde_json::json!(1);
+                request["private"] = serde_json::json!(is_parrot(server.net, tg.number));
+            }
+            Proto::Ysf | Proto::Fcs | Proto::YsfVw | Proto::FcsVw => {
+                request["target"] = serde_json::json!(server.target);
+            }
+        }
+        Ok(request.to_string())
     }
 
     fn connect(&mut self, id: u32) -> bool {
@@ -1444,14 +1720,7 @@ impl State {
         let Some(profile) = self.store.profiles.iter().find(|p| p.id == id).cloned() else {
             return false;
         };
-        let reflector_target =
-            self.server(profile.server_id)
-                .and_then(|server| match server.proto {
-                    Proto::M17 => Some((format!("{} {}", server.name_key, profile.m17_module), 0)),
-                    Proto::P25 => Some((format!("TG {P25_HRV_TG}"), P25_HRV_TG)),
-                    Proto::Ysf | Proto::Fcs => Some((server.name_key.clone(), 0)),
-                    _ => None,
-                });
+        let reflector_target = self.endpoint_target(&profile);
         if reflector_target.is_none() && profile.talkgroup_id.is_none() {
             self.notice = Some(Note::NeedTg);
             return false;
@@ -1461,13 +1730,8 @@ impl State {
         self.store.active_profile = Some(id);
         self.store.connected = true;
         self.store.connected_at = Some(self.clock());
-        if let Some((label, number)) = reflector_target {
-            self.store.target = Some(Target {
-                kind: TargetKind::Group,
-                id: 0,
-                label,
-                number,
-            });
+        if let Some(target) = reflector_target {
+            self.store.target = Some(target);
         } else if let Some(tg_id) = profile.talkgroup_id {
             self.apply_group_target(tg_id);
         }
@@ -1518,6 +1782,12 @@ impl State {
     fn drop_link(&mut self) {
         self.stop_scan_user();
         self.air.aprs_up = false;
+        self.aprs_stations = std::rc::Rc::default();
+        self.qso_stations = std::rc::Rc::default();
+        if self.sms_pending {
+            self.sms_pending = false;
+            self.sms_result = Some(false);
+        }
         let linked = self.air.live || self.air.opening;
         self.air.live = false;
         self.air.opening = false;
@@ -1555,6 +1825,41 @@ impl State {
             return false;
         };
         match value.get("op").and_then(|item| item.as_str()) {
+            Some("qso") if self.air.live => {
+                let Some(stations) = value["stations"].as_array() else {
+                    return false;
+                };
+                let heard_ms = now_ms();
+                self.qso_stations = std::rc::Rc::new(
+                    stations
+                        .iter()
+                        .take(8)
+                        .filter_map(|station| {
+                            let call = station["call"].as_str()?.to_owned();
+                            let lat = station["lat"]
+                                .as_f64()
+                                .filter(|lat| (-90.0..=90.0).contains(lat))?;
+                            let lon = station["lon"]
+                                .as_f64()
+                                .filter(|lon| (-180.0..=180.0).contains(lon))?;
+                            let mode = station["mode"].as_str()?.to_ascii_uppercase();
+                            let symbol = if station["tx"].as_bool() == Some(true) {
+                                format!("QSO {mode} TX")
+                            } else {
+                                format!("QSO {mode}")
+                            };
+                            Some(AprsStation {
+                                call,
+                                lat,
+                                lon,
+                                symbol,
+                                heard_ms,
+                            })
+                        })
+                        .collect(),
+                );
+                false
+            }
             Some("rx") if self.air.live => {
                 let active = value
                     .get("active")
@@ -1632,6 +1937,47 @@ impl State {
                         self.notice = Some(Note::AprsInbox(from.clone()));
                         self.aprs_log.push(AprsMsg { from, text });
                     }
+                    Some("position") => {
+                        let Some(call) = value["from"].as_str().filter(|call| {
+                            (1..=9).contains(&call.len())
+                                && call.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        }) else {
+                            return false;
+                        };
+                        let Some(lat) = value["lat"]
+                            .as_f64()
+                            .filter(|lat| (-90.0..=90.0).contains(lat))
+                        else {
+                            return false;
+                        };
+                        let Some(lon) = value["lon"]
+                            .as_f64()
+                            .filter(|lon| (-180.0..=180.0).contains(lon))
+                        else {
+                            return false;
+                        };
+                        let heard_ms = now_ms();
+                        let stations = std::rc::Rc::make_mut(&mut self.aprs_stations);
+                        stations.retain(|station| {
+                            station.call != call && heard_ms - station.heard_ms < 30.0 * 60_000.0
+                        });
+                        if stations.len() == 250 {
+                            stations.remove(0);
+                        }
+                        stations.push(AprsStation {
+                            call: call.to_owned(),
+                            lat,
+                            lon,
+                            symbol: value["symbol"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .chars()
+                                .filter(char::is_ascii_graphic)
+                                .take(1)
+                                .collect(),
+                            heard_ms,
+                        });
+                    }
                     Some("message") => {
                         self.notice = Some(if value["ok"].as_bool() == Some(true) {
                             self.aprs_text.clear();
@@ -1639,6 +1985,40 @@ impl State {
                         } else {
                             Note::AprsOffline
                         });
+                    }
+                    _ => {}
+                }
+                false
+            }
+            Some("sms") if self.sms_available() => {
+                match value["state"].as_str() {
+                    Some("rx") => {
+                        if let (Some(peer), Some(text)) = (
+                            value["src"]
+                                .as_u64()
+                                .and_then(|src| u32::try_from(src).ok()),
+                            value["text"].as_str(),
+                        ) {
+                            self.record_sms(DmrSms {
+                                peer,
+                                text: text.to_owned(),
+                                outgoing: false,
+                            });
+                        }
+                    }
+                    Some("sent") if self.sms_pending => {
+                        self.sms_pending = false;
+                        self.sms_result = Some(true);
+                        let text = std::mem::take(&mut self.sms_text);
+                        self.record_sms(DmrSms {
+                            peer: self.sms_to.parse().unwrap_or_default(),
+                            text,
+                            outgoing: true,
+                        });
+                    }
+                    Some("failed") if self.sms_pending => {
+                        self.sms_pending = false;
+                        self.sms_result = Some(false);
                     }
                     _ => {}
                 }
@@ -1819,6 +2199,92 @@ impl State {
         true
     }
 
+    fn open_endpoint(&mut self, id: u32) -> bool {
+        if self.air.opening
+            || self.air.tx_started.is_some()
+            || (self.air.live && self.store.active_profile != Some(id))
+        {
+            return false;
+        }
+        let Some(profile) = self.store.profiles.iter().find(|profile| profile.id == id) else {
+            return false;
+        };
+        let Some(target) = self.endpoint_target(profile) else {
+            return false;
+        };
+        let module = profile.m17_module;
+        let node = self
+            .server(profile.server_id)
+            .filter(|server| server.proto.has_node())
+            .map(|_| profile.dmr_id);
+        self.tap();
+        if self.store.active_profile != Some(id) {
+            self.air.reconnect_at = 0.0;
+            self.air.reconnect_id = None;
+            self.store.active_profile = Some(id);
+        }
+        self.store.target = Some(target);
+        self.screen = vec![Screen::Radio];
+        self.query = node
+            .filter(|&value| value != 0)
+            .map_or_else(String::new, |value| value.to_string());
+        self.dialog = Some(Dialog::Endpoint(module));
+        true
+    }
+
+    fn select_endpoint(&mut self, server_id: u32, module: char, node: Option<u32>) -> bool {
+        if self.air.opening || self.air.tx_started.is_some() {
+            return false;
+        }
+        let Some(mut profile) = self.active().cloned() else {
+            return false;
+        };
+        let Some(server) = self.server(server_id) else {
+            return false;
+        };
+        let proto = server.proto;
+        if proto.is_dmr() || !self.active_proto().shares_endpoints(proto) {
+            return false;
+        }
+        let changed = server_id != profile.server_id
+            || (proto.has_module() && module != profile.m17_module)
+            || (proto.has_node() && node != Some(profile.dmr_id));
+        if !changed {
+            self.dialog = None;
+            return false;
+        }
+        profile.server_id = server_id;
+        if proto.has_module() {
+            profile.m17_module = module;
+        }
+        if proto.has_node() {
+            let Some(node) = node.filter(|&value| value != 0) else {
+                return false;
+            };
+            profile.dmr_id = node;
+        }
+        if !Draft::from_profile(&profile).acceptable(proto) {
+            self.notice = Some(Note::NeedEndpoint);
+            return false;
+        }
+        let was_live = self.air.live;
+        if was_live {
+            self.drop_link();
+        }
+        let id = profile.id;
+        self.store.target = self.endpoint_target(&profile);
+        if let Some(saved) = self.store.profiles.iter_mut().find(|item| item.id == id) {
+            *saved = profile;
+        }
+        self.dialog = None;
+        if was_live {
+            self.handle(Action::AirOpening(id));
+            self.air.reconnect_id = Some(id);
+            self.air.kick = self.air.kick.wrapping_add(1);
+        }
+        true
+    }
+
     fn select_live_tg(&mut self, id: u32) -> bool {
         self.tap();
         if self.tg(id).is_none() || self.air.tx_started.is_some() {
@@ -1886,6 +2352,30 @@ impl State {
             );
         }
         false
+    }
+
+    fn send_sms(&mut self) -> bool {
+        let Ok(dst) = self.sms_to.parse::<u32>() else {
+            return false;
+        };
+        if self.sms_available()
+            && !self.sms_pending
+            && self.air.tx_started.is_none()
+            && (1..=0xff_ffff).contains(&dst)
+            && !self.sms_text.trim().is_empty()
+        {
+            self.sms_pending = true;
+            self.sms_result = None;
+            glue::air_control(serde_json::json!({"op":"sms","dst":dst,"text":self.sms_text}));
+        }
+        false
+    }
+
+    fn record_sms(&mut self, message: DmrSms) {
+        if self.sms_log.len() >= 50 {
+            self.sms_log.remove(0);
+        }
+        self.sms_log.push(message);
     }
 
     fn start_scan(&mut self) -> bool {
@@ -1956,7 +2446,7 @@ impl State {
             id: tg.id,
             number: tg.number,
             label: if parrot {
-                "Parrot · 9990".into()
+                "Parrot Â· 9990".into()
             } else if tg.custom_name.is_empty() {
                 tg.number.to_string()
             } else {
@@ -2065,7 +2555,7 @@ impl State {
                 id,
                 number,
                 name_key: String::new(),
-                custom_name: number.to_string(),
+                custom_name: catalog_tg_name(number).map_or_else(String::new, str::to_owned),
                 net: Net::Brandmeister,
                 builtin: false,
             });
@@ -2100,6 +2590,7 @@ impl State {
             Toggle::OpenTg => settings.open_tg = !settings.open_tg,
             Toggle::Unlink => settings.unlink_4000 = !settings.unlink_4000,
             Toggle::Aprs => settings.aprs_on = !settings.aprs_on,
+            Toggle::QsoShare => settings.qso_share = !settings.qso_share,
             Toggle::Persistent => settings.persistent_note = !settings.persistent_note,
             Toggle::Incoming => settings.incoming_alert = !settings.incoming_alert,
             Toggle::ConnAlert => settings.connection_alert = !settings.connection_alert,
@@ -2173,6 +2664,10 @@ impl State {
     }
 
     fn start_tx(&mut self) -> bool {
+        if self.sms_pending {
+            self.notice = Some(Note::Busy);
+            return false;
+        }
         if !self.store.connected || self.active().is_none() {
             self.notice = Some(Note::NeedProfile);
             return false;
@@ -2580,7 +3075,7 @@ fn is_parrot(net: Net, number: u32) -> bool {
     net == Net::Brandmeister && number == 9990
 }
 
-fn split_master(address: &str) -> Option<(String, u16)> {
+fn split_master(address: &str, default_port: u16) -> Option<(String, u16)> {
     let address = address.trim();
     if address.is_empty() || address.chars().any(|ch| ch.is_whitespace()) {
         return None;
@@ -2592,7 +3087,7 @@ fn split_master(address: &str) -> Option<(String, u16)> {
         }
         return Some((host.to_string(), port));
     }
-    Some((address.to_string(), 62030))
+    Some((address.to_string(), default_port))
 }
 
 const MASTER_PRESETS: &[(u32, &str, &str, Net)] = &[
@@ -2618,25 +3113,61 @@ const MASTER_PRESETS: &[(u32, &str, &str, Net)] = &[
     (5, "M17-M17", "m17.openquad.net:17000", Net::M17),
     (
         6,
-        "Ham Radio Village · TG 478",
+        "Ham Radio Village Â· TG 478",
         "urf.hamvillage.org:41000",
         Net::P25,
     ),
     (
         7,
-        "US Ham Vill · YSF 74306",
+        "US Ham Vill Â· YSF 74306",
         "urf.hamvillage.org:42000",
         Net::Ysf,
     ),
     (
         8,
-        "FCS00299 · Echo",
+        "FCS00299 Â· DG-ID 99",
         "fcs002.xreflector.net:62500",
         Net::Fcs,
     ),
+    (
+        9,
+        "US Ham Vill Â· YSF 74306 VW",
+        "urf.hamvillage.org:42000",
+        Net::YsfVw,
+    ),
+    (
+        10,
+        "FCS00299 Â· DG-ID 99 VW",
+        "fcs002.xreflector.net:62500",
+        Net::FcsVw,
+    ),
+    (
+        11,
+        "Ham Radio Village Â· NXDN 478",
+        "urf.hamvillage.org:41400",
+        Net::Nxdn,
+    ),
+    (12, "REF478", "urf.hamvillage.org:20001", Net::Ref),
+    (13, "XRF478", "urf.hamvillage.org:30001", Net::Xrf),
+    (14, "DCS478", "urf.hamvillage.org:30051", Net::Dcs),
+    (15, "AllStar / IAX2", "", Net::Iax2),
+    (
+        16,
+        "BM 2222 Â· Homebrew",
+        "2222.master.brandmeister.network:62031",
+        Net::Brandmeister,
+    ),
+    (17, "EchoLink", "echolink.org:5200", Net::EchoLink),
+    (18, "CQ-UK-ECHO Â· YSF 00052", "81.150.10.62:42495", Net::Ysf),
 ];
 
 pub const P25_HRV_TG: u32 = 478;
+pub const NXDN_HRV_TG: u32 = 478;
+pub const RECOMMENDED_MASTER_ID: u32 = 1;
+
+fn default_nxdn_ran() -> u8 {
+    1
+}
 
 fn default_m17_module() -> char {
     'A'
@@ -2657,13 +3188,23 @@ fn builtin_servers() -> Vec<Server> {
             id,
             name_key: name_key.into(),
             address: address.into(),
+            target: String::new(),
             net,
             proto: match net {
+                Net::Brandmeister if id == 16 => Proto::Homebrew,
                 Net::Brandmeister => Proto::Odtp,
                 Net::M17 => Proto::M17,
                 Net::P25 => Proto::P25,
                 Net::Ysf => Proto::Ysf,
                 Net::Fcs => Proto::Fcs,
+                Net::YsfVw => Proto::YsfVw,
+                Net::FcsVw => Proto::FcsVw,
+                Net::Nxdn => Proto::Nxdn,
+                Net::Ref => Proto::Ref,
+                Net::Xrf => Proto::Xrf,
+                Net::Dcs => Proto::Dcs,
+                Net::Iax2 => Proto::Iax2,
+                Net::EchoLink => Proto::Echolink,
                 _ => Proto::Homebrew,
             },
         })
@@ -2673,6 +3214,52 @@ fn builtin_servers() -> Vec<Server> {
 #[cfg(test)]
 mod tests {
     use super::{Proto, Store};
+
+    #[test]
+    fn renames_saved_fcs_presets_without_changing_profile_server_ids() {
+        let mut store = Store::fresh();
+        for (id, name) in [(8, "FCS00299 Â· Echo"), (10, "FCS00299 Â· Echo VW")] {
+            store
+                .servers
+                .iter_mut()
+                .find(|server| server.id == id)
+                .unwrap()
+                .name_key = name.into();
+        }
+        store.ensure_builtin();
+        for id in [8, 10] {
+            let mut entries = store.servers.iter().filter(|server| server.id == id);
+            let server = entries.next().unwrap();
+            assert!(server.name_key.starts_with("FCS00299 Â· DG-ID 99"));
+            assert!(entries.next().is_none());
+        }
+    }
+
+    #[test]
+    fn bundles_public_endpoints_for_every_reflector_mode() {
+        let catalog = super::catalog_servers();
+        for (proto, minimum) in [
+            (Proto::Ysf, 1000),
+            (Proto::Fcs, 100),
+            (Proto::Ref, 300),
+            (Proto::Xrf, 300),
+            (Proto::Dcs, 300),
+            (Proto::M17, 50),
+            (Proto::P25, 100),
+            (Proto::Nxdn, 100),
+            (Proto::Odtp, 20),
+        ] {
+            let count = catalog.iter().filter(|s| s.proto == proto).count();
+            assert!(count >= minimum, "{count} endpoints");
+        }
+        assert!(catalog.iter().all(|s| s.id & (1 << 31) != 0));
+        let fcs = catalog.iter().find(|s| s.proto == Proto::Fcs).unwrap();
+        assert_eq!(fcs.short_name(), fcs.name_key);
+        assert!(fcs.target.starts_with("FCS"));
+        let p25 = catalog.iter().find(|s| s.proto == Proto::P25).unwrap();
+        assert_eq!(p25.target_tg().to_string(), p25.target);
+        assert_eq!(super::catalog_tg_name(91), Some("World-wide"));
+    }
 
     #[test]
     fn resets_preset_overrides_and_keeps_custom_servers() {

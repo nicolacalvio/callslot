@@ -1,4 +1,7 @@
 T {
+    recommended: "Aanbevolen",
+    choose_endpoint: "Kies een geldige bestemming op het radioscherm.",
+    reflector_module: "Module",
     scan: "Favorieten scannen",
     stop_scan: "Stop met scannen",
     scan_need: "Voeg eerst een favoriete gespreksgroep toe.",
@@ -282,4 +285,6 @@ T {
     private_empty: "Nog geen contacten. Kies een ID of voeg er een toe.",
     essid_bad: "ESSID is leeg of een getal van 1 tot 99.",
     name_needed: "Roepnaam en een 7-cijferige DMR-ID zijn vereist.",
+    qso_share: "Deel op QSO-kaart",
+    qso_share_help: "Terwijl u verbonden bent, kunt u uw roepnaam, radiomodus, zendstatus en geschatte rastervierkant aan andere CallSlot-gebruikers tonen.",
 }

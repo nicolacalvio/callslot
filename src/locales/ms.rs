@@ -1,4 +1,7 @@
 T {
+    recommended: "Disyorkan",
+    choose_endpoint: "Pilih destinasi yang sah dari skrin Radio.",
+    reflector_module: "Modul",
     scan: "Imbas kegemaran",
     stop_scan: "Hentikan imbasan",
     scan_need: "Tambah kumpulan ceramah kegemaran dahulu.",
@@ -282,4 +285,6 @@ T {
     private_empty: "Tiada kenalan lagi. Dail ID atau tambah satu.",
     essid_bad: "ESSID kosong atau nombor dari 1 hingga 99.",
     name_needed: "Callsign dan ID DMR 7 digit diperlukan.",
+    qso_share: "Kongsi pada peta QSO",
+    qso_share_help: "Semasa disambungkan, tunjukkan tanda panggilan anda, mod radio, status hantar dan petak grid anggaran kepada pengguna CallSlot yang lain.",
 }

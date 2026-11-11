@@ -1,4 +1,7 @@
 T {
+    recommended: "Maslahat berilýär",
+    choose_endpoint: "Radio ekranyndan dogry ugur saýlaň.",
+    reflector_module: "Modul",
     scan: "Halanýanlary skanirläň",
     stop_scan: "Gözlemegi bes ediň",
     scan_need: "Ilki bilen halaýan gepleşik toparyny goşuň.",
@@ -282,4 +285,6 @@ T {
     private_empty: "Entek aragatnaşyk ýok. Şahsyýetnamany aýlaň ýa-da birini goşuň.",
     essid_bad: "ESSID boş ýa-da 1-den 99-a çenli san.",
     name_needed: "Çagyryş we 7 sanly DMR ID talap edilýär.",
+    qso_share: "QSO kartasynda paýlaşyň",
+    qso_share_help: "Birikdirilende, jaň belgiňizi, radio re modeimiňizi görkeziň, ýagdaýy we takmynan gözenek kwadratyny beýleki CallSlot ulanyjylaryna iberiň.",
 }

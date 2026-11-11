@@ -46,8 +46,8 @@ impl Link {
         module: u8,
     ) -> Result<Self, &'static str> {
         // The public bridge only links to a configured reflector.
-        if !host.eq_ignore_ascii_case("m17.openquad.net") || port != 17000 || reflector != "M17-M17"
-        {
+        let existing = host.eq_ignore_ascii_case("m17.openquad.net") && port == 17000 && reflector == "M17-M17";
+        if !existing && !crate::radio_catalog::allows("m17", host, port, reflector) {
             return Err("master");
         }
         let peer = public_peer(host, port).ok_or("network")?;

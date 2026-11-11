@@ -129,7 +129,7 @@ pub fn fcs_media(room: &[u8; 8], control: u8, frame: &[u8; FRAME_LEN]) -> Option
     if !valid_fcs_room(room) {
         return None;
     }
-    let mut packet = [b' '; 130];
+    let mut packet = [0; 130];
     packet[..FRAME_LEN].copy_from_slice(frame);
     packet[120] = control;
     packet[121..129].copy_from_slice(room);
@@ -316,7 +316,7 @@ mod tests {
         frame[..5].copy_from_slice(&[0xd4, 0x71, 0xc9, 0x63, 0x4d]);
         let mut expected = [0x5a; 130];
         expected[..5].copy_from_slice(b"\xd4\x71\xc9\x63\x4d");
-        expected[120..].copy_from_slice(b"\x03FCS00120 ");
+        expected[120..].copy_from_slice(b"\x03FCS00120\0");
         assert_eq!(fcs_media(b"FCS00120", 3, &frame), Some(expected));
         let Some(FcsPacket::Media(parsed)) = parse_fcs(&expected) else {
             panic!("expected FCS media");
@@ -325,9 +325,8 @@ mod tests {
         assert_eq!(parsed.control, 3);
         assert_eq!(*parsed.frame, frame);
 
-        // DroidStar uses zero for the control and final pad bytes.
+        // DroidStar sends a zero control byte even on the terminator.
         expected[120] = 0;
-        expected[129] = 0;
         assert!(
             matches!(parse_fcs(&expected), Some(FcsPacket::Media(media)) if media.control == 0)
         );

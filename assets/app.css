@@ -256,6 +256,16 @@ main {
   width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--line);
   padding: 8px 0; border-radius: 0;
 }
+.connection-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.connection-chip {
+  min-height: 44px; max-width: 100%; padding: 6px 12px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--chip); color: var(--text); font-size: 13px; font-weight: 600;
+}
+.connection-chip[aria-pressed="true"] {
+  border-color: #4c91f6; background: #215fbb; color: #fff;
+}
+.connection-chip:focus-visible { outline: 2px solid #4c91f6; outline-offset: 2px; }
 .pair { display: grid; grid-template-columns: 1fr 90px; gap: 12px; }
 .eye { border: 0; background: transparent; color: var(--muted); }
 
@@ -311,3 +321,17 @@ svg { display: block; }
 .car-mode .ptt { min-height: 38vh; margin-block: 1rem; }
 .car-mode .wide { min-height: 3rem; margin-bottom: .5rem; }
 .car-mode.dim { opacity: .55; }
+.aprs-map { padding: 10px; }
+.aprs-map-surface { position: relative; width: 100%; max-width: 512px; height: min(384px, 52vh); min-height: 230px; overflow: hidden; margin-inline: auto; border-radius: 12px; background: var(--card-2); }
+.aprs-map-tile { position: absolute; max-width: none; user-select: none; }
+.aprs-map-marker { position: absolute; transform: translate(-50%, -50%); padding: 3px 5px; border-radius: 5px; background: #14354c; color: white; font-size: 11px; text-decoration: none; white-space: nowrap; }
+.aprs-map-home { background: #0e6946; }
+.aprs-map-controls { position: absolute; inset: 6px 6px auto; display: flex; justify-content: center; gap: 4px; }
+.aprs-map-controls button { width: 30px; height: 30px; padding: 0; border: 1px solid #bac9d2; border-radius: 5px; background: #fff; color: #132736; }
+.aprs-map-credit { position: absolute; right: 0; bottom: 0; padding: 2px 4px; color: #132736; background: #fff; font-size: 10px; }
+.aprs-stations { list-style: none; margin: 0; padding: 0; }
+.aprs-stations li { display: flex; justify-content: space-between; padding: 5px 0; }
+.hoseline-player { display: block; width: 100%; height: min(68vh, 650px); border: 0; border-radius: 12px; background: var(--card); }
+.hoseline-add { margin-bottom: 10px; }
+.hoseline-add input { min-width: 0; flex: 1; }
+.dtmf-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding-top: 6px; }

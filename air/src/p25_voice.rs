@@ -54,7 +54,8 @@ impl Link {
         source: u32,
         talkgroup: u32,
     ) -> Result<Self, &'static str> {
-        if !host.eq_ignore_ascii_case("urf.hamvillage.org") || port != 41000 || talkgroup != 478 {
+        let existing = host.eq_ignore_ascii_case("urf.hamvillage.org") && port == 41000 && talkgroup == 478;
+        if !existing && !crate::radio_catalog::allows("p25", host, port, &talkgroup.to_string()) {
             return Err("master");
         }
         if !(1..=0x00ff_ffff).contains(&source) {

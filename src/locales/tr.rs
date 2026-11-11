@@ -1,4 +1,7 @@
 T {
+    recommended: "Önerilen",
+    choose_endpoint: "Radyo ekranından geçerli bir hedef seçin.",
+    reflector_module: "Modül",
     scan: "Favorileri tara",
     stop_scan: "Taramayı durdur",
     scan_need: "Önce favori bir konuşma grubu ekleyin.",
@@ -282,4 +285,6 @@ T {
     private_empty: "Henüz kişi yok. Bir kimlik çevirin veya ekleyin.",
     essid_bad: "ESSID boş veya 1'den 99'a kadar bir sayı.",
     name_needed: "Çağrı işareti ve 7 haneli DMR Kimliği gereklidir.",
+    qso_share: "QSO haritasında paylaş",
+    qso_share_help: "Bağlıyken çağrı işaretinizi, radyo modunuzu, iletim durumunuzu ve yaklaşık ızgara karesini diğer CallSlot kullanıcılarına gösterin.",
 }

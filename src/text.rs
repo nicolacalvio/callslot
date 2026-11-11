@@ -15,6 +15,9 @@ macro_rules! texts {
 }
 
 texts! {
+    recommended => "Recommended", "Consigliato";
+    choose_endpoint => "Choose a valid destination from Radio.", "Scegli una destinazione valida dalla schermata Radio.";
+    reflector_module => "Module", "Modulo";
     scan => "Scan favourites", "Scansiona preferiti";
     stop_scan => "Stop scan", "Ferma scansione";
     scan_need => "Add a favourite talkgroup first.", "Aggiungi un talkgroup ai preferiti.";
@@ -26,6 +29,8 @@ texts! {
     aprs_locator => "Maidenhead locator", "Locatore Maidenhead";
     aprs_pass => "APRS-IS passcode", "Passcode APRS-IS";
     aprs_map => "Station location", "Posizione della stazione";
+    qso_share => "Share on QSO map", "Condividi sulla mappa QSO";
+    qso_share_help => "While connected, show your callsign, radio mode, transmit status and approximate grid square to other CallSlot users.", "Quando sei connesso, mostra agli altri utenti di CallSlot il nominativo, il modo radio, lo stato TX e il quadrante approssimativo.";
     aprs_map_open => "Open in OpenStreetMap", "Apri in OpenStreetMap";
     aprs_locator_invalid => "Enter a valid Maidenhead locator.", "Inserisci un locatore Maidenhead valido.";
     aprs_messages => "APRS messages", "Messaggi APRS";

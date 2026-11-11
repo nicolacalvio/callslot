@@ -1,4 +1,7 @@
 T {
+    recommended: "推荐",
+    choose_endpoint: "请在电台界面选择有效的目的地。",
+    reflector_module: "模块",
     scan: "扫描收藏夹",
     stop_scan: "停止扫描",
     scan_need: "首先添加一个最喜欢的谈话组。",
@@ -282,4 +285,6 @@ T {
     private_empty: "还没有联系方式。拨打 ID 或添加 ID。",
     essid_bad: "ESSID 为空或 1 到 99 之间的数字。",
     name_needed: "需要呼号和 7 位 DMR ID。",
+    qso_share: "分享到 QSO 地图",
+    qso_share_help: "连接后，向其他 CallSlot 用户显示您的呼号、无线电模式、传输状态和近似网格方格。",
 }

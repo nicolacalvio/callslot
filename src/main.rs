@@ -1,13 +1,16 @@
+mod aprs_map;
 mod country;
 mod geo;
 mod glue;
 mod model;
+#[path = "../air/src/radio_catalog.rs"]
+mod radio_catalog;
 mod text;
 mod view;
 
 use gloo_events::EventListener;
 use gloo_timers::callback::{Interval, Timeout};
-use model::{Action, PttMode, State};
+use model::{Action, PttMode, Screen, State};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, HtmlElement, KeyboardEvent};
@@ -17,6 +20,22 @@ use yew::prelude::*;
 fn app() -> Html {
     let state = use_reducer(State::load);
     let log_node = use_node_ref();
+
+    use_effect_with(
+        (
+            state.air.live,
+            state.top() == Screen::Map,
+            state.store.settings.qso_share,
+            state.store.settings.aprs_locator.clone(),
+        ),
+        |(online, watch, share, locator)| {
+            if *online {
+                glue::air_control(
+                    serde_json::json!({"op":"qso", "watch":watch, "share":share, "locator":locator}),
+                );
+            }
+        },
+    );
 
     use_effect_with(state.store.settings.language(), |lang| {
         if let Some(root) = web_sys::window()

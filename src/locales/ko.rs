@@ -1,4 +1,7 @@
 T {
+    recommended: "권장",
+    choose_endpoint: "라디오 화면에서 유효한 대상을 선택하세요.",
+    reflector_module: "모듈",
     scan: "즐겨찾기 스캔",
     stop_scan: "스캔 중지",
     scan_need: "먼저 즐겨찾는 대화 그룹을 추가하세요.",
@@ -282,4 +285,6 @@ T {
     private_empty: "아직 연락처가 없습니다. ID를 다이얼하거나 추가하세요.",
     essid_bad: "ESSID는 비어 있거나 1~99 사이의 숫자입니다.",
     name_needed: "콜사인과 7자리 DMR ID가 필요합니다.",
+    qso_share: "QSO 지도에 공유",
+    qso_share_help: "연결된 동안 콜사인, 라디오 모드, 전송 상태 및 대략적인 격자 사각형을 다른 CallSlot 사용자에게 보여줍니다.",
 }

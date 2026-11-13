@@ -428,3 +428,20 @@ fn flag(iso: &str) -> Option<String> {
     let mark = |ch: char| char::from_u32(0x1F1E6 + (ch.to_ascii_uppercase() as u32 - 'A' as u32));
     Some(format!("{}{}", mark(a)?, mark(b)?))
 }
+
+pub fn split_flag(label: &str) -> (Option<String>, &str) {
+    if let Some((symbol, name)) = label.split_once(' ') {
+        if symbol.chars().count() == 2
+            && symbol
+                .chars()
+                .all(|ch| ('\u{1f1e6}'..='\u{1f1ff}').contains(&ch))
+        {
+            let iso: String = symbol
+                .chars()
+                .map(|ch| char::from(b'a' + (ch as u32 - 0x1f1e6) as u8))
+                .collect();
+            return (Some(format!("https://flagcdn.com/w40/{iso}.png")), name);
+        }
+    }
+    (None, label)
+}

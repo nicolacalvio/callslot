@@ -347,8 +347,8 @@ fn banner(
         (
             true,
             tr.transmitting.to_string(),
-            me.map(|p| format!("{} — {}", p.callsign, p.name))
-                .unwrap_or_else(|| tr.transmitting.into()),
+            me.map(|p| station_name(&p.callsign, &p.name, &state.country(p.dmr_id)))
+                .unwrap_or_else(|| html! { {tr.transmitting} }),
             fmt_dur(((now - started) / 1000.0).max(0.0) as u32),
         )
     } else if let Some(rx) = &state.air.rx {
@@ -359,7 +359,7 @@ fn banner(
             } else {
                 tr.receiving.into()
             },
-            heard_name(rx),
+            station_name(&rx.callsign, &rx.name, &rx.country),
             fmt_dur(((now - rx.started_ms) / 1000.0).max(0.0) as u32),
         )
     } else if let Some(last) = &state.air.last {
@@ -375,21 +375,21 @@ fn banner(
             } else {
                 format!("{} · {}", tr.last_heard, fmt_clock(last.started_ms))
             },
-            heard_name(last),
+            station_name(&last.callsign, &last.name, &last.country),
             fmt_dur(state.air.last_dur),
         )
     } else if state.store.connected {
         (
             false,
             tr.idle.to_string(),
-            tr.none_yet.to_string(),
+            html! { {tr.none_yet} },
             "0:00".into(),
         )
     } else {
         (
             false,
             tr.not_connected.to_string(),
-            profile.unwrap_or(tr.create_prompt).to_string(),
+            html! { {profile.unwrap_or(tr.create_prompt)} },
             String::new(),
         )
     };
@@ -412,13 +412,20 @@ fn banner(
     }
 }
 
-fn heard_name(heard: &Heard) -> String {
-    [&heard.callsign, &heard.name, &heard.country]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(" · ")
+fn station_name(callsign: &str, name: &str, country: &str) -> Html {
+    let (flag, country) = crate::country::split_flag(country);
+    html! {
+        <>
+            <span class="station-call">
+                <bdi>{callsign}</bdi>
+                if let Some(flag) = flag {
+                    <img class="station-flag" src={flag} alt="" width="20" height="14" loading="lazy" referrerpolicy="no-referrer" />
+                }
+            </span>
+            if !name.is_empty() && name != callsign { {" · "}{name} }
+            if !country.is_empty() { {" · "}{country} }
+        </>
+    }
 }
 
 fn car(state: &UseReducerHandle<State>, tr: &T) -> Html {
@@ -650,7 +657,7 @@ fn log_table(state: &State, tr: &T) -> Html {
             {for state.store.log.iter().enumerate().map(|(i, row)| html! {
                 <div key={i} class="log-row" style={format!("grid-template-columns:{template}")}>
                     if cols.time { <span>{fmt_clock(row.at_ms)}</span> }
-                    if cols.callsign { <b class={if row.mine { "mine" } else { "other" }}>{format!("{} {} {}", row.callsign, row.name, row.country)}</b> }
+                    if cols.callsign { <b class={if row.mine { "mine" } else { "other" }}>{station_name(&row.callsign, &row.name, &row.country)}</b> }
                     if cols.target { <span>{format!("▣ {}", row.target)}</span> }
                     if cols.dur { <span class="dur">{fmt_dur(row.dur_secs)}</span> }
                 </div>

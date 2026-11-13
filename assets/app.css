@@ -134,6 +134,9 @@ main {
 .log-head { color: var(--muted); font-size: 11px; letter-spacing: .06em; font-weight: 700; }
 .log-row { border-top: 1px solid var(--line); }
 .log-row b { font-weight: 650; }
+.station-call { display: inline-flex; align-items: baseline; gap: .35em; max-width: 100%; }
+.station-call bdi { min-width: 0; overflow-wrap: anywhere; }
+.station-flag { flex: none; align-self: center; object-fit: contain; }
 .log-row .other { color: var(--mint); }
 .log-row .mine { color: var(--blue-2); }
 .log-row .dur { color: var(--mint); font-variant-numeric: tabular-nums; text-align: end; }

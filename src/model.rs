@@ -2123,7 +2123,7 @@ impl State {
         true
     }
 
-    fn country(&self, id: u32) -> String {
+    pub fn country(&self, id: u32) -> String {
         let country = self
             .store
             .directory

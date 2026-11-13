@@ -1,4 +1,9 @@
 T {
+    advanced: "Paramètres avancés",
+    show_more: "Afficher plus",
+    recommended: "Recommandé",
+    choose_endpoint: "Choisissez une destination valide dans l’écran Radio.",
+    reflector_module: "Module",
     scan: "Scanner les favoris",
     stop_scan: "Arrêter l'analyse",
     scan_need: "Ajoutez d’abord un groupe de discussion favori.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Aucun contact pour l'instant. Composez un identifiant ou ajoutez-en un.",
     essid_bad: "ESSID est vide ou un nombre compris entre 1 et 99.",
     name_needed: "L'indicatif d'appel et un identifiant DMR à 7 chiffres sont requis.",
+    qso_share: "Partager sur la carte QSO",
+    qso_share_help: "Une fois connecté, affichez votre indicatif d'appel, votre mode radio, votre statut de transmission et votre carré de grille approximatif aux autres utilisateurs de CallSlot.",
 }

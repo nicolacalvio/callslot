@@ -1,4 +1,9 @@
 T {
+    advanced: "詳細設定",
+    show_more: "もっと表示",
+    recommended: "推奨",
+    choose_endpoint: "ラジオ画面で有効な宛先を選択してください。",
+    reflector_module: "モジュール",
     scan: "お気に入りをスキャンする",
     stop_scan: "スキャンを停止する",
     scan_need: "まずはお気に入りのトークグループを追加してください。",
@@ -282,4 +287,6 @@ T {
     private_empty: "まだ連絡先がありません。 ID をダイヤルするか、ID を追加します。",
     essid_bad: "ESSID が空、または 1 ～ 99 の数字です。",
     name_needed: "コールサインと 7 桁の DMR ID が必要です。",
+    qso_share: "QSOマップで共有する",
+    qso_share_help: "接続中に、コールサイン、無線モード、送信ステータス、およびおおよそのグリッド スクエアを他の CallSlot ユーザーに表示します。",
 }

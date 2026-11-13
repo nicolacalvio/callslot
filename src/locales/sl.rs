@@ -1,4 +1,9 @@
 T {
+    advanced: "Napredne nastavitve",
+    show_more: "Pokaži več",
+    recommended: "Priporočeno",
+    choose_endpoint: "Na zaslonu Radio izberite veljaven cilj.",
+    reflector_module: "Modul",
     scan: "Preglejte priljubljene",
     stop_scan: "Ustavi skeniranje",
     scan_need: "Najprej dodajte priljubljeno pogovorno skupino.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Ni še nobenih stikov. Pokličite ID ali ga dodajte.",
     essid_bad: "ESSID je prazen ali številka od 1 do 99.",
     name_needed: "Potrebna sta klicni znak in 7-mestni DMR ID.",
+    qso_share: "Delite na zemljevidu QSO",
+    qso_share_help: "Medtem ko ste povezani, drugim uporabnikom CallSlot pokažite svoj klicni znak, radijski način, status oddajanja in približen kvadrat mreže.",
 }

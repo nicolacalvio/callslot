@@ -177,6 +177,61 @@ main {
   border-color: #f2c56a;
 }
 
+.radio-home { display: grid; gap: 12px; }
+.radio-top { margin: 2px 0 0; }
+.radio-brand { min-width: 0; }
+.radio-brand h1 { font-size: clamp(20px, 5.4vw, 25px); overflow-wrap: anywhere; }
+.radio-state { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
+.radio-state::before { content: ""; width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
+.radio-state.online::before { color: var(--green); }
+.radio-console {
+  display: grid; gap: 9px; min-width: 0; padding: 10px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 22px;
+}
+.radio-console .rx { margin: 0; padding: 10px; min-height: 0; border-radius: 14px; box-shadow: none; }
+.radio-console .rx:not(.live) { background: var(--card-2); }
+.radio-console .rx.live { background: #126644; }
+.radio-console .rx .who { overflow-wrap: anywhere; }
+.radio-console .chip { background: var(--card-2); min-width: 0; border-radius: 14px; }
+.radio-console .chip strong { overflow-wrap: anywhere; }
+.radio-console .meter { margin: 0 3px 1px; height: 12px; }
+.radio-console .ptt { min-height: 112px; border-radius: 16px; }
+.radio-console .ptt:not(.off):not(.busy):not(.tx) { background: #9cbce0; }
+.radio-tools { display: grid; gap: 8px; }
+.radio-tools > .row { flex-wrap: wrap; }
+.radio-tools > .row > button { flex: 1 1 105px; min-width: 0; }
+.radio-home .section-label, .radio-home .log { margin: 0; }
+.radio-home .log { max-height: 190px; }
+.profile-flow { display: grid; gap: 14px; }
+.profile-flow .top { margin: 0; }
+.profile-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 0; margin: 0; list-style: none; }
+.profile-steps li {
+  display: grid; align-content: start; gap: 6px; min-width: 0; padding: 9px 6px;
+  border-bottom: 2px solid var(--line); color: var(--muted); font-size: 12px; overflow-wrap: anywhere;
+}
+.profile-steps li > span {
+  display: grid; place-items: center; width: 24px; height: 24px;
+  background: var(--chip); color: var(--text); border-radius: 50%; font-weight: 700;
+}
+.profile-steps li[aria-current="step"] { color: var(--text); border-color: var(--accent); }
+.profile-steps li[aria-current="step"] > span { background: #215fbb; color: #fff; }
+.profile-panel { min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); }
+.profile-panel h2 { margin: 0 0 10px; font-size: 19px; }
+.profile-server { min-height: 64px; margin: 0; background: var(--card-2); }
+.profile-server .copy { min-width: 0; overflow-wrap: anywhere; }
+.profile-panel .field { margin: 14px 0; }
+.profile-panel .field input { min-height: 44px; min-width: 0; padding-inline: 8px; background: var(--card-2); border-radius: 7px; }
+.profile-panel .eye, .profile-advanced > summary { min-height: 44px; }
+.profile-advanced > summary { display: list-item; padding-block: 12px; cursor: pointer; }
+.profile-select { display: grid; gap: 4px; margin: 12px 0; color: var(--muted); }
+.profile-select select { min-height: 44px; max-width: 100%; padding: 7px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--card-2); font: inherit; }
+.profile-actions .wide, .catalog-more { min-height: 44px; }
+.catalog-more { margin-block: 8px; }
+.node-directory { display: inline-flex; align-items: center; min-height: 44px; color: var(--text); }
+.srv-row .grow { min-width: 0; overflow-wrap: anywhere; }
+.srv-row { min-height: 44px; }
+.profile-actions .primary, .radio-connect.primary { background: #215fbb; color: #fff; }
+
 .nav {
   flex: none;
   margin: 0 10px calc(10px + env(safe-area-inset-bottom));
@@ -256,6 +311,16 @@ main {
   width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--line);
   padding: 8px 0; border-radius: 0;
 }
+.connection-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.connection-chip {
+  min-height: 44px; max-width: 100%; padding: 6px 12px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--chip); color: var(--text); font-size: 13px; font-weight: 600;
+}
+.connection-chip[aria-pressed="true"] {
+  border-color: #4c91f6; background: #215fbb; color: #fff;
+}
+.connection-chip:focus-visible { outline: 2px solid #4c91f6; outline-offset: 2px; }
 .pair { display: grid; grid-template-columns: 1fr 90px; gap: 12px; }
 .eye { border: 0; background: transparent; color: var(--muted); }
 
@@ -311,3 +376,17 @@ svg { display: block; }
 .car-mode .ptt { min-height: 38vh; margin-block: 1rem; }
 .car-mode .wide { min-height: 3rem; margin-bottom: .5rem; }
 .car-mode.dim { opacity: .55; }
+.aprs-map { padding: 10px; }
+.aprs-map-surface { position: relative; width: 100%; max-width: 512px; height: min(384px, 52vh); min-height: 230px; overflow: hidden; margin-inline: auto; border-radius: 12px; background: var(--card-2); }
+.aprs-map-tile { position: absolute; max-width: none; user-select: none; }
+.aprs-map-marker { position: absolute; transform: translate(-50%, -50%); padding: 3px 5px; border-radius: 5px; background: #14354c; color: white; font-size: 11px; text-decoration: none; white-space: nowrap; }
+.aprs-map-home { background: #0e6946; }
+.aprs-map-controls { position: absolute; inset: 6px 6px auto; display: flex; justify-content: center; gap: 4px; }
+.aprs-map-controls button { width: 30px; height: 30px; padding: 0; border: 1px solid #bac9d2; border-radius: 5px; background: #fff; color: #132736; }
+.aprs-map-credit { position: absolute; right: 0; bottom: 0; padding: 2px 4px; color: #132736; background: #fff; font-size: 10px; }
+.aprs-stations { list-style: none; margin: 0; padding: 0; }
+.aprs-stations li { display: flex; justify-content: space-between; padding: 5px 0; }
+.hoseline-player { display: block; width: 100%; height: min(68vh, 650px); border: 0; border-radius: 12px; background: var(--card); }
+.hoseline-add { margin-bottom: 10px; }
+.hoseline-add input { min-width: 0; flex: 1; }
+.dtmf-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding-top: 6px; }

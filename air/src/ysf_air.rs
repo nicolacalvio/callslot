@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! 120-byte Yaesu Fusion V/D Mode 2 (DN) frames.
+//! 120-byte Yaesu Fusion V/D Mode 2 (DN) and Voice FR (VW) frames.
 //!
 //! Wire references from MMDVMHost:
 //! - YSFFICH.cpp, YSFConvolution.cpp, CRC.cpp, and YSFDefines.h by
@@ -13,6 +13,10 @@
 //! DN transmit field values and CSD/DCH contents were cross-checked against
 //! Doug McLain's DroidStar ysf.cpp (GPL-3.0-or-later) as a wire reference.
 //! https://github.com/nostar/DroidStar/blob/main/ysf.cpp
+//! Yaesu Amateur Radio Digital Standards v1.01, §4.4, describes Voice FR:
+//! https://hb9uf.github.io/gr-ysf/Yaesu_Amateur_Radio_Digital_Specs_1V01.pdf
+
+use crate::ysf_vw::{self, IMBE_LEN, VCH_LEN};
 
 pub const FRAME_LEN: usize = 120;
 const SYNC: [u8; 5] = [0xd4, 0x71, 0xc9, 0x63, 0x4d];
@@ -20,6 +24,7 @@ const FICH_LEN: usize = 25;
 const PAYLOAD: usize = SYNC.len() + FICH_LEN;
 const BLOCK_LEN: usize = 18;
 const DN: u8 = 2;
+const VW: u8 = 3;
 const FI_HEADER: u8 = 0;
 const FI_VOICE: u8 = 1;
 const FI_TERMINATOR: u8 = 2;
@@ -36,15 +41,25 @@ const WHITENING: [u8; 20] = [
 pub enum FrameKind {
     Header { source: String },
     Voice { words: [[u8; 13]; 5] },
+    VwVoice { words: [Option<[u8; IMBE_LEN]>; 5] },
     Terminator,
 }
 
 /// Build a DN header or, with `end`, a DN terminator.
 /// The callsign is space padded to ten bytes and used as source, downlink and uplink.
 pub fn header(callsign: &str, end: bool) -> Option<[u8; FRAME_LEN]> {
+    call_boundary(callsign, end, DN)
+}
+
+/// Build a Voice FR header or terminator with the shared CSD layout.
+pub fn vw_header(callsign: &str, end: bool) -> Option<[u8; FRAME_LEN]> {
+    call_boundary(callsign, end, VW)
+}
+
+fn call_boundary(callsign: &str, end: bool, mode: u8) -> Option<[u8; FRAME_LEN]> {
     let callsign = pad_callsign(callsign)?;
     let fi = if end { FI_TERMINATOR } else { FI_HEADER };
-    let mut frame = start_frame(fi, 0);
+    let mut frame = start_frame(fi, 0, mode);
     let mut csd1 = [0; 20];
     csd1[..10].copy_from_slice(&BROADCAST);
     csd1[10..].copy_from_slice(&callsign);
@@ -72,7 +87,7 @@ pub fn voice(callsign: &str, frame_number: u8, words: &[[u8; 13]; 5]) -> Option<
         _ => return None,
     };
 
-    let mut frame = start_frame(FI_VOICE, frame_number);
+    let mut frame = start_frame(FI_VOICE, frame_number, DN);
     let coded = encode_dch::<25>(&dch);
     for (i, block) in frame[PAYLOAD..].chunks_exact_mut(BLOCK_LEN).enumerate() {
         block[..5].copy_from_slice(&coded[i * 5..][..5]);
@@ -81,9 +96,27 @@ pub fn voice(callsign: &str, frame_number: u8, words: &[[u8; 13]; 5]) -> Option<
     Some(frame)
 }
 
-/// Decode a DN frame. Voice words remain usable when their separate DCH fails CRC.
+/// Build a five-word Voice FR communications frame using the reflector's
+/// seven-frame numbering cycle (as in DroidStar).
+pub fn vw_voice(frame_number: u8, words: &[[u8; IMBE_LEN]; 5]) -> Option<[u8; FRAME_LEN]> {
+    if frame_number > LAST_TX_FRAME {
+        return None;
+    }
+    let mut frame = start_frame(FI_VOICE, frame_number, VW);
+    for (block, word) in frame[PAYLOAD..].chunks_exact_mut(VCH_LEN).zip(words) {
+        block.copy_from_slice(&ysf_vw::pack(word));
+    }
+    Some(frame)
+}
+
+/// Decode a DN or VW frame. Voice words remain usable when their separate
+/// DCH fails CRC.
 pub fn decode(frame: &[u8; FRAME_LEN]) -> Option<FrameKind> {
-    let fich = dn_fich(frame)?;
+    let fich = frame_fich(frame)?;
+    let mode = fich[2] & 3;
+    if mode != DN && mode != VW {
+        return None;
+    }
     match fich[0] >> 6 {
         FI_HEADER => {
             let csd1 = decode_dch::<20>(&collect_dch::<45>(frame))?;
@@ -91,7 +124,7 @@ pub fn decode(frame: &[u8; FRAME_LEN]) -> Option<FrameKind> {
                 source: read_callsign(&csd1[10..])?,
             })
         }
-        FI_VOICE => {
+        FI_VOICE if mode == DN => {
             let words = std::array::from_fn(|i| {
                 let start = PAYLOAD + i * BLOCK_LEN + 5;
                 let mut word = [0; 13];
@@ -99,6 +132,18 @@ pub fn decode(frame: &[u8; FRAME_LEN]) -> Option<FrameKind> {
                 word
             });
             Some(FrameKind::Voice { words })
+        }
+        FI_VOICE => {
+            // Yaesu §4.4 CC0 (FN=0, FT=1): CSD3 and reserved bits occupy
+            // the first three slots. The last two slots are ordinary VCH.
+            let first_voice = if fich[1] & 0x3f == 1 { 3 } else { 0 };
+            let words = std::array::from_fn(|i| {
+                (i >= first_voice).then(|| {
+                    let start = PAYLOAD + i * VCH_LEN;
+                    ysf_vw::unpack(frame[start..start + VCH_LEN].try_into().unwrap())
+                })
+            });
+            Some(FrameKind::VwVoice { words })
         }
         FI_TERMINATOR => Some(FrameKind::Terminator),
         _ => None,
@@ -108,8 +153,8 @@ pub fn decode(frame: &[u8; FRAME_LEN]) -> Option<FrameKind> {
 /// Read the CRC-checked source callsign from DN communications frame number 1.
 /// The DCH of frames 2 and 3 identifies the downlink and uplink instead.
 pub fn decode_voice_source(frame: &[u8; FRAME_LEN]) -> Option<String> {
-    let fich = dn_fich(frame)?;
-    if fich[0] >> 6 != FI_VOICE || (fich[1] >> 3) & 7 != 1 {
+    let fich = frame_fich(frame)?;
+    if fich[2] & 3 != DN || fich[0] >> 6 != FI_VOICE || (fich[1] >> 3) & 7 != 1 {
         return None;
     }
     let dch = decode_dch::<10>(&collect_dch::<25>(frame))?;
@@ -137,21 +182,20 @@ fn valid_callsign(callsign: &str) -> bool {
             .all(|byte| byte == b' ' || byte.is_ascii_graphic())
 }
 
-fn start_frame(fi: u8, number: u8) -> [u8; FRAME_LEN] {
-    // CS=2, group CQ, a single block, FT=6, direct, DN, and no tone squelch.
-    let fields = [(fi << 6) | 0x20, (number << 3) | LAST_TX_FRAME, DN, 0];
+fn start_frame(fi: u8, number: u8, mode: u8) -> [u8; FRAME_LEN] {
+    // CS=2, group CQ, a single block, FT=6, direct, and no tone squelch.
+    let fields = [(fi << 6) | 0x20, (number << 3) | LAST_TX_FRAME, mode, 0];
     let mut frame = [0; FRAME_LEN];
     frame[..SYNC.len()].copy_from_slice(&SYNC);
     frame[SYNC.len()..PAYLOAD].copy_from_slice(&encode_fich(fields));
     frame
 }
 
-fn dn_fich(frame: &[u8; FRAME_LEN]) -> Option<[u8; 4]> {
+fn frame_fich(frame: &[u8; FRAME_LEN]) -> Option<[u8; 4]> {
     if !frame.starts_with(&SYNC) {
         return None;
     }
-    let fich = decode_fich(&frame[SYNC.len()..PAYLOAD])?;
-    (fich[2] & 3 == DN).then_some(fich)
+    decode_fich(&frame[SYNC.len()..PAYLOAD])
 }
 
 fn encode_fich(fields: [u8; 4]) -> [u8; FICH_LEN] {
@@ -187,7 +231,7 @@ fn decode_fich(coded: &[u8]) -> Option<[u8; 4]> {
 }
 
 // Systematic Golay (23,12) with generator 0xC75, extended by even parity.
-const fn golay_encode(data: u16) -> u32 {
+pub(crate) const fn golay_encode(data: u16) -> u32 {
     let message = (data as u32) << 11;
     let mut remainder = message;
     let mut bit = 22;
@@ -212,14 +256,23 @@ static GOLAY_CODEWORDS: [u32; 4096] = {
 };
 
 fn golay_decode(received: u32) -> Option<u16> {
-    let systematic = (received >> 12) as usize;
-    if (GOLAY_CODEWORDS[systematic] ^ received).count_ones() <= 3 {
+    decode_golay::<0>(received)
+}
+
+pub(crate) fn golay23_decode(received: u32) -> u32 {
+    // The punctured (23,12) code is perfect and always has a match.
+    u32::from(decode_golay::<1>(received).expect("Golay (23,12) covering radius is three"))
+}
+
+fn decode_golay<const SHIFT: u32>(received: u32) -> Option<u16> {
+    let systematic = (received >> (12 - SHIFT)) as usize;
+    if ((GOLAY_CODEWORDS[systematic] >> SHIFT) ^ received).count_ones() <= 3 {
         return Some(systematic as u16);
     }
-    // Minimum distance 8 gives at most one codeword within three bits.
+    // Both versions have at most one codeword within three bits.
     GOLAY_CODEWORDS
         .iter()
-        .position(|codeword| (codeword ^ received).count_ones() <= 3)
+        .position(|codeword| ((codeword >> SHIFT) ^ received).count_ones() <= 3)
         .map(|index| index as u16)
 }
 
@@ -270,11 +323,11 @@ fn crc16(data: &[u8]) -> u16 {
     !crc
 }
 
-fn read_bit(data: &[u8], index: usize) -> u8 {
+pub(crate) fn read_bit(data: &[u8], index: usize) -> u8 {
     (data[index / 8] >> (7 - index % 8)) & 1
 }
 
-fn write_bit(data: &mut [u8], index: usize, bit: u8) {
+pub(crate) fn write_bit(data: &mut [u8], index: usize, bit: u8) {
     data[index / 8] |= bit << (7 - index % 8);
 }
 
@@ -390,6 +443,127 @@ mod tests {
         std::array::from_fn(|row| std::array::from_fn(|col| (row * 16 + col) as u8))
     }
 
+    // Independent FICH and VCH vectors from MMDVMHost's Golay table and
+    // IMBE interleave, with synthetic parameters. CC0 has a deliberately
+    // invalid CSD3 to verify that its two VCH words are still usable.
+    const VW_FULL: &str = "
+        d471c9634d11ce3c70eef2b360a2258e72439b580770b1e259c51dd1671b
+        48934312402e78b3ac5803c37c13854a440de39edac9e9f1f1885089fa76
+        e76fd6dfbadb08b1a800e3f3300c04d0de4e13b114e0b0beabbef0d36e4f
+        f905760fe572c2cc67654e58ca734e7880823e103e73642afc4271d9cf95
+    ";
+    const VW_MIXED: &str = "
+        d471c9634d11fad87a68f29cbf02608e407294ea075310f986c51fd3ad03
+        a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5
+        a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5000000000000000000abbef0d36e4f
+        f905760fe572c2cc67654e58ca734e7880823e103e73642afc4271d9cf95
+    ";
+
+    fn imbe_words() -> [[u8; IMBE_LEN]; 5] {
+        [
+            "0000000000000000000000",
+            "ffffffffffffffffffffff",
+            "0123456789abcdef012345",
+            "fedcba9876543210fedcba",
+            "8010204080010204081020",
+        ]
+        .map(hex)
+    }
+
+    #[test]
+    fn vw_decodes_full_and_mixed_communications() {
+        let full = hex(VW_FULL);
+        let words = imbe_words();
+        assert_eq!(vw_voice(0, &words), Some(full));
+        assert_eq!(vw_voice(7, &words), None);
+        assert_eq!(
+            decode(&full),
+            Some(FrameKind::VwVoice {
+                words: words.map(Some)
+            })
+        );
+        let mixed = hex(VW_MIXED);
+        assert_eq!(
+            decode(&mixed),
+            Some(FrameKind::VwVoice {
+                words: [None, None, None, Some(words[3]), Some(words[4])],
+            })
+        );
+        assert_eq!(decode_voice_source(&mixed), None);
+    }
+
+    #[test]
+    fn vw_headers_and_terminators_keep_csd_and_set_dt() {
+        let mut start = hex(HEADER);
+        start[..30].copy_from_slice(&hex::<30>(
+            "d471c9634d213e3c9991312360d5dbcf82409fc24bb0b37c724fddd19253",
+        ));
+        let mut end = hex(TERMINATOR);
+        end[..30].copy_from_slice(&hex::<30>(
+            "d471c9634de29e3c456e70c363e54083b242e9ebc1f0b3fd398c1dd13fa3",
+        ));
+        assert_eq!(vw_header("N0CALL", false), Some(start));
+        assert_eq!(vw_header("N0CALL", true), Some(end));
+        assert_eq!(
+            decode(&start),
+            Some(FrameKind::Header {
+                source: "N0CALL".into()
+            })
+        );
+        assert_eq!(decode(&end), Some(FrameKind::Terminator));
+    }
+
+    #[test]
+    fn vw_survives_golay_and_hamming_errors() {
+        let mut frame = hex(VW_FULL);
+        // Corrupt C0's seed and parity (three bits), and the information
+        // bits in C1 (three) and the three Hamming words (one each).
+        for bit in [0, 7, 19, 139, 1, 6, 123, 71, 17] {
+            frame[PAYLOAD + 2 * VCH_LEN + bit / 8] ^= 0x80 >> (bit % 8);
+        }
+        assert_eq!(
+            decode(&frame),
+            Some(FrameKind::VwVoice {
+                words: imbe_words().map(Some)
+            })
+        );
+    }
+
+    #[test]
+    fn vw_reflector_datagrams_carry_the_reference_air_frame() {
+        use crate::ysf::{self, FcsPacket, YsfPacket};
+
+        let reference = hex::<FRAME_LEN>(VW_FULL);
+        let frame = vw_voice(0, &imbe_words()).unwrap();
+        let mut ysf_wire = [0; 155];
+        ysf_wire[..35].copy_from_slice(b"YSFDN0CALL    N0CALL    ALL       \x02");
+        ysf_wire[35..].copy_from_slice(&reference);
+        assert_eq!(
+            ysf::ysf_media("N0CALL", "N0CALL", "ALL", 1, false, &frame),
+            Some(ysf_wire)
+        );
+
+        let mut fcs_wire = [0; 130];
+        fcs_wire[..120].copy_from_slice(&reference);
+        fcs_wire[120..].copy_from_slice(b"\x02FCS00299\0");
+        assert_eq!(ysf::fcs_media(b"FCS00299", 2, &frame), Some(fcs_wire));
+
+        let Some(YsfPacket::Media(ysf)) = ysf::parse_ysf(&ysf_wire) else {
+            panic!("reference YSF media datagram");
+        };
+        let Some(FcsPacket::Media(fcs)) = ysf::parse_fcs(&fcs_wire) else {
+            panic!("reference FCS media datagram");
+        };
+        for frame in [ysf.frame, fcs.frame] {
+            assert_eq!(
+                decode(frame),
+                Some(FrameKind::VwVoice {
+                    words: imbe_words().map(Some)
+                })
+            );
+        }
+    }
+
     #[test]
     fn header_and_terminator_match_reference_frames() {
         let start = hex(HEADER);
@@ -423,12 +597,12 @@ mod tests {
         let mut frame = hex(HEADER);
         frame[0] ^= 1;
         assert_eq!(decode(&frame), None);
-        let mut frame = hex(VOICE_1);
-        frame[5..30].copy_from_slice(&hex::<25>(
-            "11de44e14df2a06fd7ad8e50d20ba607404386afc5de72334c",
-        ));
-        assert_eq!(decode(&frame), None);
-        assert_eq!(decode_voice_source(&frame), None);
+        for unsupported_dt in [0, 1] {
+            let mut frame = hex(VOICE_1);
+            frame[5..30].copy_from_slice(&encode_fich([0x60, 0x0e, unsupported_dt, 0]));
+            assert_eq!(decode(&frame), None);
+            assert_eq!(decode_voice_source(&frame), None);
+        }
         let mut frame = hex(HEADER);
         frame[5..30].copy_from_slice(&hex::<25>(
             "213d38a4b23121fc3118cf8280e08b4bb30076bd4fdc23078f",

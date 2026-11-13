@@ -1,4 +1,9 @@
 T {
+    advanced: "Avancerede indstillinger",
+    show_more: "Vis flere",
+    recommended: "Anbefalet",
+    choose_endpoint: "Vælg en gyldig destination på Radio-skærmen.",
+    reflector_module: "Modul",
     scan: "Scan favoritter",
     stop_scan: "Stop scanningen",
     scan_need: "Tilføj en favoritsamtalegruppe først.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Ingen kontakter endnu. Indtast et ID, eller tilføj et.",
     essid_bad: "ESSID er tomt eller et tal fra 1 til 99.",
     name_needed: "Kaldesignal og et 7-cifret DMR-id er påkrævet.",
+    qso_share: "Del på QSO-kort",
+    qso_share_help: "Mens du er tilsluttet, skal du vise dit kaldesignal, radiotilstand, sendestatus og omtrentlige gitterfirkant til andre CallSlot-brugere.",
 }

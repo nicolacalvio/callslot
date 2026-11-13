@@ -1,4 +1,9 @@
 T {
+    advanced: "Pokročilá nastavení",
+    show_more: "Zobrazit další",
+    recommended: "Doporučeno",
+    choose_endpoint: "Na obrazovce Rádio vyberte platný cíl.",
+    reflector_module: "Modul",
     scan: "Skenujte oblíbené položky",
     stop_scan: "Zastavit skenování",
     scan_need: "Nejprve přidejte oblíbenou diskusní skupinu.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Zatím žádné kontakty. Vytočte ID nebo je přidejte.",
     essid_bad: "ESSID je prázdné nebo číslo od 1 do 99.",
     name_needed: "Je vyžadována volací značka a 7místné DMR ID.",
+    qso_share: "Sdílejte na mapě QSO",
+    qso_share_help: "Když jste připojeni, ukažte ostatním uživatelům CallSlot svůj volací znak, režim rádia, stav vysílání a přibližný čtverec mřížky.",
 }

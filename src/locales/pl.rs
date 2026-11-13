@@ -1,4 +1,9 @@
 T {
+    advanced: "Ustawienia zaawansowane",
+    show_more: "Pokaż więcej",
+    recommended: "Zalecane",
+    choose_endpoint: "Wybierz prawidłowy cel na ekranie Radio.",
+    reflector_module: "Moduł",
     scan: "Skanuj ulubione",
     stop_scan: "Zatrzymaj skanowanie",
     scan_need: "Najpierw dodaj ulubioną grupę dyskusyjną.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Nie ma jeszcze żadnych kontaktów. Wybierz identyfikator lub dodaj go.",
     essid_bad: "ESSID jest pusty lub jest liczbą od 1 do 99.",
     name_needed: "Wymagany jest znak wywoławczy i 7-cyfrowy identyfikator DMR.",
+    qso_share: "Udostępnij na mapie QSO",
+    qso_share_help: "Po połączeniu pokaż swój znak wywoławczy, tryb radiowy, status transmisji i przybliżony kwadrat siatki innym użytkownikom CallSlot.",
 }

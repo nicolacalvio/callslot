@@ -1,4 +1,9 @@
 T {
+    advanced: "Mga advanced na setting",
+    show_more: "Magpakita pa",
+    recommended: "Inirerekomenda",
+    choose_endpoint: "Pumili ng wastong destinasyon sa screen ng Radyo.",
+    reflector_module: "Module",
     scan: "I-scan ang mga paborito",
     stop_scan: "Itigil ang pag-scan",
     scan_need: "Magdagdag muna ng paboritong talk group.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Wala pang contact. Mag-dial ng ID o magdagdag ng isa.",
     essid_bad: "Walang laman ang ESSID o isang numero mula 1 hanggang 99.",
     name_needed: "Kinakailangan ang callsign at 7-digit na DMR ID.",
+    qso_share: "Ibahagi sa mapa ng QSO",
+    qso_share_help: "Habang nakakonekta, ipakita ang iyong callsign, radio mode, i-transmit ang status at tinatayang grid square sa ibang mga user ng CallSlot.",
 }

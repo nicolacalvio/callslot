@@ -84,8 +84,8 @@ impl Config {
 
     fn login(&self) -> String {
         format!(
-            "user {} pass {} vers Callslot 0.1\r\n",
-            self.full_call, self.passcode
+            "user {} pass {} vers Callslot 0.1 filter r/{:.4}/{:.4}/100\r\n",
+            self.full_call, self.passcode, self.lat, self.lon
         )
     }
 }
@@ -151,6 +151,7 @@ fn run(config: Config, cmd: Receiver<Cmd>, events: Sender<serde_json::Value>) {
     let mut next = Instant::now();
     let mut seq: u16 = 1;
     let mut failed = false;
+    let mut next_position = Instant::now();
     loop {
         match cmd.try_recv() {
             Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => break,
@@ -188,8 +189,8 @@ fn run(config: Config, cmd: Receiver<Cmd>, events: Sender<serde_json::Value>) {
             if line.is_empty() {
                 continue;
             }
-            let lower = line.to_ascii_lowercase();
             if !logged {
+                let lower = line.to_ascii_lowercase();
                 if lower.contains("unverified") {
                     let _ = events.send(state("down", false, "login"));
                     return;
@@ -219,6 +220,18 @@ fn run(config: Config, cmd: Receiver<Cmd>, events: Sender<serde_json::Value>) {
                     }
                 }
             }
+            if Instant::now() >= next_position {
+                if let Some((from, lat, lon, table, symbol)) = incoming_position(line) {
+                    let _ = events.send(serde_json::json!({
+                        "op":"aprs", "state":"position", "from":from,
+                        "lat":lat, "lon":lon, "table":table, "symbol":symbol,
+                    }));
+                    next_position = Instant::now() + Duration::from_millis(150);
+                }
+            }
+        }
+        if buf.len() > 4096 {
+            break;
         }
         if failed {
             break;
@@ -281,8 +294,8 @@ fn incoming_message(line: &str) -> Option<(String, String, String, String)> {
     if body.len() < 10 || !body.as_bytes().get(9).is_some_and(|b| *b == b':') {
         return None;
     }
-    let to = body[..9].trim().to_string();
-    let mut text = body[10..].trim().to_string();
+    let to = body.get(..9)?.trim().to_string();
+    let mut text = body.get(10..)?.trim().to_string();
     if text.starts_with("ack") || text.starts_with("rej") {
         return None;
     }
@@ -298,6 +311,89 @@ fn incoming_message(line: &str) -> Option<(String, String, String, String)> {
         return None;
     }
     Some((from, to, text, id))
+}
+
+// APRS 1.0.1 chapters 8 and 9, https://www.aprs.org/doc/APRS101.PDF
+fn incoming_position(line: &str) -> Option<(&str, f64, f64, char, char)> {
+    let (from, rest) = line.split_once('>')?;
+    if !(1..=9).contains(&from.len())
+        || !from
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return None;
+    }
+    let body = rest.split_once(':')?.1.as_bytes();
+    let offset = match body.first()? {
+        b'!' | b'=' => 1,
+        b'/' | b'@' => 8,
+        _ => return None,
+    };
+    let data = body.get(offset..)?;
+    let uncompressed = matches!(data.get(7), Some(b'N' | b'S'))
+        && matches!(data.get(17), Some(b'E' | b'W'))
+        && data.get(4) == Some(&b'.')
+        && data.get(14) == Some(&b'.');
+    let (lat, lon, table, symbol) = if uncompressed {
+        (
+            degrees_minutes(data.get(..8)?, 2, b'N', b'S')?,
+            degrees_minutes(data.get(9..18)?, 3, b'E', b'W')?,
+            *data.get(8)?,
+            *data.get(18)?,
+        )
+    } else {
+        let table = *data.first()?;
+        if !(table == b'/' || table == b'\\' || table.is_ascii_alphanumeric()) {
+            return None;
+        }
+        (
+            90.0 - base91(data.get(1..5)?)? / 380_926.0,
+            -180.0 + base91(data.get(5..9)?)? / 190_463.0,
+            table,
+            *data.get(9)?,
+        )
+    };
+    if !(-90.0..=90.0).contains(&lat)
+        || !(-180.0..=180.0).contains(&lon)
+        || !table.is_ascii_graphic()
+        || !symbol.is_ascii_graphic()
+    {
+        return None;
+    }
+    Some((from, lat, lon, char::from(table), char::from(symbol)))
+}
+
+fn degrees_minutes(data: &[u8], deg: usize, positive: u8, negative: u8) -> Option<f64> {
+    let (hemisphere, body) = data.split_last()?;
+    let (degrees, minutes) = body.split_at_checked(deg)?;
+    if !degrees.iter().all(u8::is_ascii_digit)
+        || minutes.len() != 5
+        || minutes[2] != b'.'
+        || ![0, 1, 3, 4]
+            .into_iter()
+            .all(|i| minutes[i].is_ascii_digit())
+    {
+        return None;
+    }
+    let degrees = std::str::from_utf8(degrees).ok()?.parse::<f64>().ok()?;
+    let minutes = std::str::from_utf8(minutes).ok()?.parse::<f64>().ok()?;
+    if minutes >= 60.0 {
+        return None;
+    }
+    let sign = match *hemisphere {
+        ch if ch == positive => 1.0,
+        ch if ch == negative => -1.0,
+        _ => return None,
+    };
+    Some(sign * (degrees + minutes / 60.0))
+}
+
+fn base91(bytes: &[u8]) -> Option<f64> {
+    bytes.iter().try_fold(0.0, |value, byte| {
+        (33..=123)
+            .contains(byte)
+            .then(|| value * 91.0 + f64::from(byte - 33))
+    })
 }
 
 fn addressed_to_us(to: &str, config: &Config) -> bool {
@@ -366,6 +462,24 @@ fn dm(value: f64, lat: bool) -> (String, char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_aprs_station_positions_and_rejects_invalid_coordinates() {
+        assert_eq!(
+            incoming_position("IU3NNX-5>APRS,TCPIP*:!4530.00N/00900.00E>"),
+            Some(("IU3NNX-5", 45.5, 9.0, '/', '>'))
+        );
+        assert_eq!(
+            incoming_position("AB1CD>APRS:/111830z4530.00S\\00900.00W-"),
+            Some(("AB1CD", -45.5, -9.0, '\\', '-'))
+        );
+        let (_, lat, lon, table, symbol) = incoming_position("AB1CD>APRS:!/5L!!<*e7>7P[").unwrap();
+        assert!((lat - 49.5).abs() < 0.1 && (lon + 72.75).abs() < 0.1);
+        assert_eq!((table, symbol), ('/', '>'));
+        assert!(incoming_position("AB1CD>APRS:!4560.00N/00900.00E>").is_none());
+        assert!(incoming_position("AB1CD>APRS::TEST     :hello").is_none());
+        assert!(incoming_position("AB1CD>APRS:!").is_none());
+    }
 
     #[test]
     fn beacon_carries_position_and_not_the_passcode() {

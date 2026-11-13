@@ -5,6 +5,7 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.parent().unwrap().to_path_buf();
     let glue = manifest.join("vocoder.c");
+    let dstar_glue = manifest.join("dstar_codec.c");
     let include = root.join("third_party").join("mbelib-neo").join("include");
     let archive = root
         .join("third_party")
@@ -31,6 +32,7 @@ fn main() {
     let dll = out_dir.join(library_name);
 
     println!("cargo:rerun-if-changed={}", glue.display());
+    println!("cargo:rerun-if-changed={}", dstar_glue.display());
     println!("cargo:rerun-if-changed={}", archive.display());
     println!("cargo:rerun-if-env-changed=CC");
 
@@ -64,6 +66,7 @@ fn main() {
         .arg("-o")
         .arg(&dll)
         .arg(&glue)
+        .arg(&dstar_glue)
         .arg("-I")
         .arg(&include)
         .arg(&archive)

@@ -32,7 +32,7 @@ pub fn view(state: &UseReducerHandle<State>, log_node: NodeRef) -> Html {
         Screen::Radio => radio(state, tr, log_node),
         Screen::Profiles => profiles(state, tr),
         Screen::EditProfile => edit_profile(state, tr),
-        Screen::PickServer => pick_server(state, tr),
+        Screen::PickServer(selected) => pick_server(state, tr, selected),
         Screen::PickTalkgroup => pick_tg(state, tr),
         Screen::Settings => settings_home(state, tr),
         Screen::Audio => audio(state, tr),
@@ -47,6 +47,8 @@ pub fn view(state: &UseReducerHandle<State>, log_node: NodeRef) -> Html {
         Screen::About => about(state, tr),
         Screen::Car => car(state, tr),
         Screen::Map => aprs_map(state, tr),
+        Screen::Monitor => monitor(state, tr),
+        Screen::DmrSms => dmr_sms(state, tr),
     };
     html! {
         <div class={phone_class(state)}>
@@ -87,14 +89,17 @@ fn nav(state: &UseReducerHandle<State>, tr: &T) -> Html {
         let active = match screen {
             Screen::Profiles => matches!(
                 top,
-                Screen::Profiles | Screen::EditProfile | Screen::PickServer | Screen::PickTalkgroup
+                Screen::Profiles
+                    | Screen::EditProfile
+                    | Screen::PickServer(_)
+                    | Screen::PickTalkgroup
             ),
             Screen::Settings => !matches!(
                 top,
                 Screen::Radio
                     | Screen::Profiles
                     | Screen::EditProfile
-                    | Screen::PickServer
+                    | Screen::PickServer(_)
                     | Screen::PickTalkgroup
             ),
             _ => top == Screen::Radio,
@@ -126,6 +131,7 @@ fn note_text(tr: &T, note: &Note) -> String {
         Note::Busy => tr.channel_busy.into(),
         Note::NeedProfile => tr.need_profile.into(),
         Note::NeedTg => tr.need_tg.into(),
+        Note::NeedEndpoint => tr.choose_endpoint.into(),
         Note::Saved => tr.saved.into(),
         Note::Deleted => tr.deleted.into(),
         Note::Copied => tr.copied.into(),
@@ -224,37 +230,38 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
         Callback::from(move |_| d.dispatch(Action::Power))
     };
     html! {
-        <>
-            <header class="top">
-                <h1>{tr.app}</h1>
+        <div class="radio-home">
+            <header class="top radio-top">
+                <div class="radio-brand"><h1>{tr.app}</h1>
+                    <span class={if connected { "radio-state online" } else { "radio-state" }} role="status">
+                        {if state.air.opening { tr.linking } else if connected { connection_label(state.active_proto()) } else { tr.not_connected }}
+                    </span>
+                </div>
                 <span class="spacer"></span>
                 <button class={if connected { "power on" } else { "power" }} onclick={power} aria-label={if connected { tr.disconnect } else { tr.profiles }}>
                     {icon_power()}
                 </button>
             </header>
-            <p class="local-line">{if state.air.live && !state.active_proto().is_dmr() { tr.active } else if state.air.live { tr.live_line } else { tr.local_line }}</p>
-            {banner(state, tr, muted, mute)}
-            <div class="section-label">
-                <span>{tr.activity}</span>
-                <span class="tools">
-                    <button class="mini" aria-label={tr.columns} onclick={fire(state, Action::OpenDialog(Dialog::Columns))}>{icon_cols()}</button>
-                    <button class="mini" aria-label={tr.clear} onclick={fire(state, Action::ClearLog)}>{icon_trash()}</button>
-                </span>
-            </div>
-            <div class="card log" ref={log_node}>
-                {log_table(state, tr)}
-            </div>
+            <section class="radio-console" aria-label={tr.radio}>
+                {banner(state, tr, muted, mute)}
+                if let Some(profile) = state.active().filter(|_| !connected && !state.air.opening) {
+                    <button class="wide primary radio-connect" onclick={start_link(state, profile.id)}>{tr.connect}</button>
+                } else if !state.air.opening && state.store.profiles.is_empty() {
+                    <button class="wide primary radio-connect" onclick={fire(state, Action::OpenEdit(None))}>{tr.add_profile}</button>
+                }
             if state.active_proto().is_dmr() {
                 {target_row(state, tr)}
-            }
-            <div class="row">
-                if state.active_proto().is_dmr() {
-                <button class="wide" onclick={fire(state, if state.air.scanning { Action::StopScan } else { Action::StartScan })}>
-                    {if state.air.scanning { format!("{} · TG {}", tr.stop_scan, state.air.scan_tg.unwrap_or_default()) } else { tr.scan.into() }}
-                </button>
+            } else if let Some(profile) = state.active() {
+                if let Some(target) = state.endpoint_target(profile) {
+                    <div class="target-row">
+                        <button class="chip" disabled={state.air.opening || tx.is_some()}
+                            onclick={fire(state, Action::OpenEndpoint(profile.id))}>
+                            <span class="grow"><small>{tr.target_h}</small><strong>{target.label}</strong></span>
+                            <span class="chev">{"›"}</span>
+                        </button>
+                    </div>
                 }
-                <button class="wide" onclick={fire(state, Action::Goto(Screen::Car))}>{tr.car_mode}</button>
-            </div>
+            }
             <div class={if tx.is_some() { "meter tx" } else { "meter" }}>
                 {for (0..24).map(|i| html! { <span key={i} class={if i < state.air.meter as usize { "on" } else { "" }}></span> })}
             </div>
@@ -265,7 +272,44 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
                     <span>{caption}</span>
                 </button>
             }
-        </>
+            </section>
+            <div class="radio-tools">
+            if state.sms_available() {
+                <button class="wide" disabled={tx.is_some()} onclick={fire(state, Action::Goto(Screen::DmrSms))}>{"DMR SMS · ETSI"}</button>
+            }
+            <div class="row">
+                if state.active_proto().is_dmr() {
+                <button class="wide" onclick={fire(state, if state.air.scanning { Action::StopScan } else { Action::StartScan })}>
+                    {if state.air.scanning { format!("{} · TG {}", tr.stop_scan, state.air.scan_tg.unwrap_or_default()) } else { tr.scan.into() }}
+                </button>
+                <button class="wide" disabled={tx.is_some()} onclick={fire(state, Action::Goto(Screen::Monitor))}>{"Hoseline"}</button>
+                }
+                <button class="wide" onclick={fire(state, Action::Goto(Screen::Car))}>{tr.car_mode}</button>
+            </div>
+            if state.air.live && state.active_proto() == Proto::Iax2 {
+                <details class="card">
+                    <summary>{"DTMF"}</summary>
+                    <div class="dtmf-grid" dir="ltr">
+                        {for "123A456B789C*0#D".chars().map(|digit| html! {
+                            <button type="button" class="wide" onclick={Callback::from(move |_| {
+                                glue::air_control(serde_json::json!({"op":"dtmf","digits":digit}));
+                            })}>{digit}</button>
+                        })}
+                    </div>
+                </details>
+            }
+            </div>
+            <div class="section-label">
+                <span>{tr.activity}</span>
+                <span class="tools">
+                    <button class="mini" aria-label={tr.columns} onclick={fire(state, Action::OpenDialog(Dialog::Columns))}>{icon_cols()}</button>
+                    <button class="mini" aria-label={tr.clear} onclick={fire(state, Action::ClearLog)}>{icon_trash()}</button>
+                </span>
+            </div>
+            <div class="card log" ref={log_node}>
+                {log_table(state, tr)}
+            </div>
+        </div>
     }
 }
 
@@ -280,7 +324,7 @@ fn banner(
     } else {
         now_ms()
     };
-    let profile = state.active().map(|p| p.name.clone()).unwrap_or_default();
+    let profile = state.active().map(|profile| profile.name.as_str());
     let target = state.store.target.as_ref().map_or_else(
         || "—".into(),
         |target| {
@@ -345,7 +389,7 @@ fn banner(
         (
             false,
             tr.not_connected.to_string(),
-            tr.create_prompt.to_string(),
+            profile.unwrap_or(tr.create_prompt).to_string(),
             String::new(),
         )
     };
@@ -354,7 +398,9 @@ fn banner(
             <div>
                 <div class="hint">{kicker}</div>
                 <div class="who">{who}</div>
-                <div class="help">{if state.air.live { format!("{target} · {profile}") } else { format!("{target} · {profile} · {}", tr.local_session) }}</div>
+                if state.air.live {
+                    <div class="help">{format!("{target} · {}", profile.unwrap_or_default())}</div>
+                }
             </div>
             <div>
                 <button class="speaker" onclick={mute} aria-label={if muted { tr.unmute } else { tr.mute }}>
@@ -393,18 +439,197 @@ fn car(state: &UseReducerHandle<State>, tr: &T) -> Html {
 
 fn aprs_map(state: &UseReducerHandle<State>, tr: &T) -> Html {
     let locator = &state.store.settings.aprs_locator;
+    let center = crate::geo::locator_center(locator).or_else(|| {
+        state
+            .qso_stations
+            .first()
+            .map(|station| (station.lat, station.lon))
+    });
+    let stations = std::rc::Rc::new(
+        state
+            .aprs_stations
+            .iter()
+            .chain(state.qso_stations.iter())
+            .cloned()
+            .collect(),
+    );
     html! {
         <>
-            {back_title(state, tr.aprs_map)}
-            if let Some((lat, lon)) = crate::geo::locator_center(locator) {
-                <section class="card">
-                    <b>{locator}</b><p>{format!("{lat:.5}, {lon:.5}")}</p>
-                    <a href={format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=10/{lat}/{lon}")} target="_blank" rel="noopener noreferrer">{tr.aprs_map_open}</a>
-                </section>
+            {back_title(state, &format!("{} / QSO", tr.aprs_map))}
+            {toggle_row(state, tr.qso_share, tr.qso_share_help, state.store.settings.qso_share, Toggle::QsoShare, "orange")}
+            if let Some((lat, lon)) = center {
+                <crate::aprs_map::Map {lat} {lon} {stations}
+                    title={tr.aprs_map} open={tr.aprs_map_open} empty={tr.empty_log} />
             } else {
                 <p>{tr.aprs_locator_invalid}</p>
             }
         </>
+    }
+}
+
+fn monitor(state: &UseReducerHandle<State>, tr: &T) -> Html {
+    let groups = state
+        .store
+        .favourites
+        .iter()
+        .filter_map(|id| state.tg(*id))
+        .filter(|tg| tg.net == Net::Brandmeister)
+        .map(|tg| tg.number);
+    let src = hoseline_url(groups);
+    html! {
+        <>
+            {back_title(state, "BrandMeister Hoseline")}
+            <HoselinePlayers {src} add={tr.add} close={tr.close} talkgroup={tr.talkgroup} />
+        </>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct HoselineProps {
+    src: String,
+    add: &'static str,
+    close: &'static str,
+    talkgroup: &'static str,
+}
+
+#[function_component(HoselinePlayers)]
+fn hoseline_players(props: &HoselineProps) -> Html {
+    let groups = use_state(Vec::<u32>::new);
+    let input = use_node_ref();
+    let add = {
+        let groups = groups.clone();
+        let input = input.clone();
+        Callback::from(move |event: SubmitEvent| {
+            event.prevent_default();
+            let Some(input) = input.cast::<HtmlInputElement>() else {
+                return;
+            };
+            let Ok(group) = input.value().parse::<u32>() else {
+                return;
+            };
+            if (91..=0xff_ffff).contains(&group) && groups.len() < 4 && !groups.contains(&group) {
+                let mut updated = (*groups).clone();
+                updated.push(group);
+                groups.set(updated);
+                input.set_value("");
+            }
+        })
+    };
+    html! {
+        <>
+            <form class="row hoseline-add" onsubmit={add}>
+                <input ref={input} type="number" min="91" max="16777215" required=true
+                    aria-label={props.talkgroup} placeholder={props.talkgroup} />
+                <button type="submit" disabled={groups.len() >= 4}>{props.add}</button>
+            </form>
+            <iframe class="hoseline-player" title="BrandMeister Hoseline"
+                src={props.src.clone()} allow="autoplay" />
+            <a href={props.src.clone()} target="_blank" rel="noopener noreferrer">{"↗ BrandMeister Hoseline"}</a>
+            {for groups.iter().copied().map(|group| {
+                let remove = {
+                    let groups = groups.clone();
+                    Callback::from(move |_| {
+                        groups.set(groups.iter().copied().filter(|&selected| selected != group).collect());
+                    })
+                };
+                let title = format!("Hoseline · TG {group}");
+                html! {
+                    <section class="card" key={group}>
+                        <div class="row"><b>{&title}</b><span class="spacer"></span>
+                            <button type="button" class="mini" aria-label={format!("{} TG {group}", props.close)}
+                                onclick={remove}>{"×"}</button>
+                        </div>
+                        <iframe class="hoseline-player" {title}
+                            src={hoseline_url(std::iter::once(group))} allow="autoplay" />
+                    </section>
+                }
+            })}
+        </>
+    }
+}
+
+fn dmr_sms(state: &UseReducerHandle<State>, tr: &T) -> Html {
+    let on_to = {
+        let dispatch = state.dispatcher();
+        Callback::from(move |event: InputEvent| {
+            let input: HtmlInputElement = event.target_unchecked_into();
+            dispatch.dispatch(Action::SetSmsTo(input.value()));
+        })
+    };
+    let on_text = {
+        let dispatch = state.dispatcher();
+        Callback::from(move |event: InputEvent| {
+            let input: HtmlInputElement = event.target_unchecked_into();
+            dispatch.dispatch(Action::SetSmsText(input.value()));
+        })
+    };
+    let ready = state.sms_available()
+        && !state.sms_pending
+        && !state.sms_text.trim().is_empty()
+        && state
+            .sms_to
+            .parse::<u32>()
+            .is_ok_and(|id| (1..=0xff_ffff).contains(&id));
+    html! {
+        <>
+            {back_title(state, "DMR SMS · ETSI")}
+            <div class="field">
+                <label for="sms-to">{tr.dmr_id}</label>
+                <input id="sms-to" inputmode="numeric" value={state.sms_to.clone()}
+                    disabled={state.sms_pending} oninput={on_to} dir="ltr" />
+            </div>
+            <div class="field">
+                <label for="sms-text">{tr.message}</label>
+                <input id="sms-text" value={state.sms_text.clone()} disabled={state.sms_pending}
+                    maxlength="747" oninput={on_text} dir="auto" />
+            </div>
+            <button class="wide primary" disabled={!ready} onclick={fire(state, Action::SendSms)}>{tr.aprs_send}</button>
+            <p role="status">{
+                if state.sms_pending { "TX …" } else { match state.sms_result {
+                    Some(true) => "TX ✓", Some(false) => "TX ×", None => "",
+                } }
+            }</p>
+            <section class="card">
+                if state.sms_log.is_empty() { <p class="hint">{tr.empty_log}</p> }
+                {for state.sms_log.iter().rev().map(|sms| html! {
+                    <p><bdi>{format!("{} · {}", if sms.outgoing { "TX" } else { "RX" }, sms.peer)}</bdi>{" · "}<bdi>{&sms.text}</bdi></p>
+                })}
+            </section>
+        </>
+    }
+}
+
+fn hoseline_url(groups: impl Iterator<Item = u32>) -> String {
+    let mut selected = Vec::new();
+    for group in groups.filter(|group| (91..=0xff_ffff).contains(group)) {
+        if !selected.contains(&group) {
+            selected.push(group);
+            if selected.len() == 5 {
+                break;
+            }
+        }
+    }
+    if selected.is_empty() {
+        selected.push(91);
+    }
+    let list = selected
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("https://hose.brandmeister.network/?subscribe={list}")
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::hoseline_url;
+
+    #[test]
+    fn uses_five_unique_subscribable_brandmeister_groups() {
+        assert!(
+            hoseline_url([1, 91, 91, 92, 93, 94, 95, 96].into_iter()).ends_with("91,92,93,94,95")
+        );
+        assert!(hoseline_url([1, 90].into_iter()).ends_with("=91"));
     }
 }
 
@@ -522,15 +747,20 @@ fn profiles(state: &UseReducerHandle<State>, tr: &T) -> Html {
                         </div>
                         <div class="meta">
                             <span>{match server.map(|s| s.proto) {
-                                Some(Proto::M17) => format!("▣ {}", profile.m17_module),
-                                Some(Proto::P25) => format!("▣ {P25_HRV_TG}"),
-                                Some(Proto::Ysf | Proto::Fcs) => String::new(),
+                                Some(proto) if proto.has_module() => format!("▣ {}", profile.m17_module),
+                                Some(Proto::P25 | Proto::Nxdn) => state.endpoint_target(profile).map(|target| target.label).unwrap_or_default(),
+                                Some(proto) if proto.has_node() => format!("▣ {}", profile.dmr_id),
+                                Some(proto) if proto.is_fusion() => String::new(),
                                 _ => format!("▣ {tg}"),
                             }}</span>
                             <span>{server.map(|s| server_name(tr, s)).unwrap_or_default()}</span>
                         </div>
                         if let Some(server) = server {
                             <span class={net_class(server.net)}>{net_label(server.net)}</span>
+                            if !server.proto.is_dmr() && (!state.air.live || active) && !state.air.opening {
+                                <button class="wide" disabled={state.air.tx_started.is_some()}
+                                    onclick={fire(state, Action::OpenEndpoint(id))}>{tr.target_h}</button>
+                            }
                         }
                         <div style="height:10px"></div>
                         if active {
@@ -550,97 +780,160 @@ fn profiles(state: &UseReducerHandle<State>, tr: &T) -> Html {
 }
 
 fn edit_profile(state: &UseReducerHandle<State>, tr: &T) -> Html {
-    let Some(draft) = state.draft.clone() else {
+    let Some(draft) = state.draft.as_ref() else {
         return html! { <p>{tr.empty_profiles}</p> };
     };
     let server = state.server(draft.server_id);
-    let proto = server.map_or(Proto::Homebrew, |server| server.proto);
-    let module = {
-        let dispatcher = state.dispatcher();
-        Callback::from(move |event: Event| {
-            let select: HtmlSelectElement = event.target_unchecked_into();
-            if let Some(module) = select.value().chars().next() {
-                dispatcher.dispatch(Action::DraftM17Module(module));
-            }
-        })
+    let proto = server.map_or(Proto::Odtp, |server| server.proto);
+    let step = state.profile_step;
+    let next = match step {
+        ProfileStep::Connection => Action::ProfileStep(ProfileStep::Station),
+        ProfileStep::Station => Action::ProfileStep(ProfileStep::Target),
+        ProfileStep::Target => Action::SaveDraft,
     };
-    let tg = draft
-        .talkgroup_id
-        .and_then(|id| state.tg(id))
-        .map(|tg| tg_title(tr, tg))
-        .unwrap_or_else(|| tr.select_tg.into());
+    let valid = server.is_some() && (step == ProfileStep::Connection || draft.acceptable(proto));
+    let group = draft.talkgroup_id.and_then(|id| state.tg(id));
+    let select_server = fire(state, Action::Goto(Screen::PickServer(Some(proto))));
+    let target = match proto {
+        Proto::P25 | Proto::Nxdn => server
+            .map(|server| format!("TG {}", server.target.parse::<u32>().unwrap_or(P25_HRV_TG))),
+        _ if proto.has_node() && !matches!(draft.dmr_id.as_str(), "" | "0") => {
+            Some(draft.dmr_id.clone())
+        }
+        _ if proto.has_module() => {
+            server.map(|server| format!("{} · {}", server_name(tr, server), draft.m17_module))
+        }
+        _ if proto.is_fusion() => server.map(|server| server_name(tr, server)),
+        _ => None,
+    };
     html! {
-        <>
-            {back_title(state, tr.edit_profile)}
-            {text_field(state, tr.profile_name, &draft.name, false, Field::Name)}
-            {text_field(state, tr.callsign, &draft.callsign, false, Field::Call)}
-            if !proto.named_target() {
-            <div class="pair">
-                {text_field(state, tr.dmr_id, &draft.dmr_id, false, Field::Id)}
-                if proto == Proto::Homebrew {
-                    {text_field(state, tr.essid, &draft.essid, false, Field::Essid)}
-                }
+        <div class="profile-flow">
+            {back_title(state, if draft.id.is_some() { tr.edit_profile } else { tr.add_profile })}
+            <ol class="profile-steps">
+                {for [(ProfileStep::Connection, tr.connection), (ProfileStep::Station, tr.callsign), (ProfileStep::Target, tr.target_h)]
+                    .into_iter().enumerate().map(|(index, (item, label))| html! {
+                        <li aria-current={if step == item { "step" } else { "false" }}>
+                            <span aria-hidden="true">{index + 1}</span><b>{label}</b>
+                        </li>
+                    })}
+            </ol>
+            <section class="profile-panel">
+                {match step {
+                    ProfileStep::Connection => html! {
+                        <>
+                            <h2>{tr.connection}</h2>
+                            <button type="button" class="list-btn setting profile-server" onclick={select_server.clone()}>
+                                <span class="mark blue">{icon_globe()}</span>
+                                <span class="copy">
+                                    <small>{connection_label(proto)}</small>
+                                    <b>{server.map(|server| server_name(tr, server)).unwrap_or_else(|| tr.server.into())}</b>
+                                    if server.is_some_and(|server| server.id == RECOMMENDED_MASTER_ID) {
+                                        <small class="hint">{tr.recommended}</small>
+                                    }
+                                </span>
+                                <span class="chev">{"›"}</span>
+                            </button>
+                            if let Some(server) = server.filter(|server| !server.is_preset()) {
+                                {text_field(state, tr.address, &server.address, false, Field::Address(server.id))}
+                            }
+                            if proto == Proto::Iax2 {
+                                {text_field(state, tr.address, &draft.iax_address, false, Field::IaxAddress)}
+                            }
+                        </>
+                    },
+                    ProfileStep::Station => html! {
+                        <>
+                            <h2>{tr.callsign}</h2>
+                            {text_field(state, tr.callsign, &draft.callsign, false, Field::Call)}
+                            if matches!(proto, Proto::Homebrew | Proto::Odtp | Proto::P25 | Proto::Nxdn) {
+                                {text_field(state, match proto { Proto::Nxdn => "NXDN ID", Proto::P25 => "P25 ID", _ => tr.dmr_id }, &draft.dmr_id, false, Field::Id)}
+                            }
+                            if proto.is_dmr() || proto.has_node() {
+                                <div class="field">
+                                    <label for="profile-password">{if proto == Proto::Iax2 { "IAX2 · Token" } else { tr.password }}</label>
+                                    <div class="row">
+                                        <input id="profile-password" type={if draft.show_password { "text" } else { "password" }}
+                                            autocomplete="off" value={draft.password.clone()} oninput={draft_input(state, Field::Pass)} />
+                                        <button type="button" class="eye" onclick={fire(state, Action::TogglePass)}>
+                                            {if draft.show_password { tr.hide_pw } else { tr.show_pw }}
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                            {text_field(state, tr.profile_name, &draft.name, false, Field::Name)}
+                            if matches!(proto, Proto::Homebrew | Proto::Nxdn) {
+                                <details class="profile-advanced">
+                                    <summary>{tr.advanced}</summary>
+                                    if proto == Proto::Homebrew {
+                                        {text_field(state, tr.essid, &draft.essid, false, Field::Essid)}
+                                        <p class="help">{tr.essid_help}</p>
+                                    } else {
+                                        {profile_select(state, "RAN", (0..=63).map(|value| (value.to_string(), value == draft.nxdn_ran)), |value| value.parse().ok().map(Action::DraftNxdnRan))}
+                                    }
+                                </details>
+                            }
+                            if !valid && !draft.callsign.is_empty() && proto.is_dmr() {
+                                <p class="help">{tr.name_needed}</p>
+                            }
+                        </>
+                    },
+                    ProfileStep::Target => html! {
+                        <>
+                            <h2>{tr.target_h}</h2>
+                            if proto.is_dmr() {
+                                <button type="button" class="list-btn setting profile-server" onclick={fire(state, Action::OpenTgPicker(false))}>
+                                    <span class="mark green">{icon_people()}</span>
+                                    <span class="copy"><small>{tr.talkgroup}</small><b>{group.map_or_else(|| tr.select_tg.into(), |tg| tg_title(tr, tg))}</b></span>
+                                    <span class="chev">{"›"}</span>
+                                </button>
+                            } else if proto.has_node() {
+                                {text_field(state, if proto == Proto::Iax2 { "AllStar Node" } else { "EchoLink Node" }, &draft.dmr_id, false, Field::Id)}
+                                {node_directory(tr, proto)}
+                            } else {
+                                <button type="button" class="list-btn setting profile-server" onclick={select_server}>
+                                    <span class="mark blue">{icon_globe()}</span>
+                                    <span class="copy"><small>{connection_label(proto)}</small><b>{target.unwrap_or_default()}</b></span>
+                                    <span class="chev">{"›"}</span>
+                                </button>
+                                if proto.has_module() {
+                                    {profile_select(state, tr.reflector_module, ('A'..='Z').map(|value| (value.to_string(), value == draft.m17_module)), |value| value.chars().next().map(Action::DraftM17Module))}
+                                }
+                            }
+                        </>
+                    },
+                }}
+            </section>
+            <div class="profile-actions">
+                <button type="button" class="wide primary" disabled={!valid} onclick={fire(state, next)}>
+                    {if step == ProfileStep::Target { tr.save } else { tr.continue_b }}
+                </button>
             </div>
-            if proto == Proto::Homebrew {
-                <p class="help">{tr.essid_help}</p>
-            }
-            }
-            <button class="list-btn setting" onclick={fire(state, Action::Goto(Screen::PickServer))}>
-                <span class="mark blue">{icon_globe()}</span>
-                <span class="copy">
-                    <small>{tr.server}</small>
-                    <b>{server.map(|s| server_name(tr, s)).unwrap_or_else(|| "—".into())}</b>
-                    if let Some(server) = server {
-                        <small class="hint">{&server.address}</small>
-                    }
-                </span>
-                <span class="chev">{"›"}</span>
-            </button>
-            if let Some(server) = server.filter(|s| !s.is_preset()) {
-                {text_field(state, tr.address, &server.address, false, Field::Address(server.id))}
-            }
-            if proto == Proto::M17 {
-                <label class="field">
-                    <span>{tr.target_h}</span>
-                    <select onchange={module} dir="ltr">
-                        {for ('A'..='Z').map(|ch| html! {
-                            <option value={ch.to_string()} selected={ch == draft.m17_module}>{ch}</option>
-                        })}
-                    </select>
-                </label>
-            } else if proto.is_dmr() {
-            <div class="field">
-                <label>{tr.password}</label>
-                <div class="row">
-                    <input
-                        type={if draft.show_password { "text" } else { "password" }}
-                        value={draft.password.clone()}
-                        autocomplete="off"
-                        oninput={draft_input(state, Field::Pass)}
-                    />
-                    <button class="eye" aria-label={if draft.show_password { tr.hide_pw } else { tr.show_pw }} onclick={fire(state, Action::TogglePass)}>
-                        {if draft.show_password { tr.hide_pw } else { tr.show_pw }}
-                    </button>
-                </div>
-                <p class="help">{tr.password_note}</p>
-            </div>
-            <button class="list-btn setting" onclick={fire(state, Action::OpenTgPicker(false))}>
-                <span class="mark green">{icon_people()}</span>
-                <span class="copy"><small>{tr.talkgroup}</small><b>{tg}</b></span>
-                <span class="chev">{"›"}</span>
-            </button>
-            }
-            <button class="wide primary" disabled={!draft.acceptable(proto)} onclick={fire(state, Action::SaveDraft)}>{tr.save}</button>
-            if !draft.acceptable(proto) {
-                <p class="help">{match proto {
-                    Proto::M17 => format!("{} · 1–9", tr.callsign),
-                    Proto::P25 => format!("{} · {}", tr.callsign, tr.dmr_id),
-                    Proto::Ysf => format!("{} · 1–10", tr.callsign),
-                    Proto::Fcs => format!("{} · 1–6", tr.callsign),
-                    _ => tr.name_needed.to_owned(),
-                }}</p>
-            }
-        </>
+        </div>
+    }
+}
+
+fn profile_select(
+    state: &UseReducerHandle<State>,
+    label: &str,
+    values: impl Iterator<Item = (String, bool)>,
+    action: fn(String) -> Option<Action>,
+) -> Html {
+    let dispatch = state.dispatcher();
+    let change = Callback::from(move |event: Event| {
+        let select: HtmlSelectElement = event.target_unchecked_into();
+        if let Some(action) = action(select.value()) {
+            dispatch.dispatch(action);
+        }
+    });
+    html! {
+        <label class="profile-select">
+            <span>{label}</span>
+            <select onchange={change} dir="ltr">
+                {for values.map(|(value, selected)| html! {
+                    <option value={value.clone()} {selected}>{value}</option>
+                })}
+            </select>
+        </label>
     }
 }
 
@@ -652,6 +945,7 @@ enum Field {
     Essid,
     Pass,
     Address(u32),
+    IaxAddress,
     Url,
     Status,
     AprsLocator,
@@ -663,7 +957,6 @@ enum Field {
     ContactCall,
     ContactName,
     ContactId,
-    CustomTg,
 }
 
 fn text_field(
@@ -679,6 +972,8 @@ fn text_field(
             <input
                 type={if matches!(field, Field::AprsPass) { "password" } else { "text" }}
                 placeholder={label.to_string()}
+                aria-label={label.to_string()}
+                inputmode={if matches!(field, Field::Id | Field::Essid | Field::Dial | Field::ContactId) { "numeric" } else { "text" }}
                 value={value.to_string()}
                 autocomplete="off"
                 oninput={draft_input(state, field)}
@@ -699,6 +994,7 @@ fn draft_input(state: &UseReducerHandle<State>, field: Field) -> Callback<InputE
             Field::Essid => Action::DraftEssid(value),
             Field::Pass => Action::DraftPass(value),
             Field::Address(id) => Action::EditServerAddress(id, value),
+            Field::IaxAddress => Action::DraftIaxAddress(value),
             Field::Url => Action::SetUrl(value),
             Field::Status => Action::SetAprsStatus(value),
             Field::AprsLocator => Action::SetAprsLocator(value),
@@ -710,31 +1006,72 @@ fn draft_input(state: &UseReducerHandle<State>, field: Field) -> Callback<InputE
             Field::ContactCall => Action::ContactCall(value),
             Field::ContactName => Action::ContactName(value),
             Field::ContactId => Action::ContactId(value),
-            Field::CustomTg => Action::SetQuery(value),
         };
         d.dispatch(action);
     })
 }
 
-fn pick_server(state: &UseReducerHandle<State>, tr: &T) -> Html {
+const CONNECTION_TYPES: [(Proto, &str); 14] = [
+    (Proto::Odtp, "DMR · Open DMR Terminal"),
+    (Proto::Homebrew, "DMR · Homebrew"),
+    (Proto::Ysf, "Fusion · YSF DN"),
+    (Proto::YsfVw, "Fusion · YSF VW"),
+    (Proto::Fcs, "Fusion · FCS DN"),
+    (Proto::FcsVw, "Fusion · FCS VW"),
+    (Proto::Ref, "D-STAR · REF"),
+    (Proto::Xrf, "D-STAR · XRF"),
+    (Proto::Dcs, "D-STAR · DCS"),
+    (Proto::M17, "M17"),
+    (Proto::Nxdn, "NXDN"),
+    (Proto::P25, "P25"),
+    (Proto::Echolink, "EchoLink"),
+    (Proto::Iax2, "AllStar · IAX2"),
+];
+
+fn connection_label(proto: Proto) -> &'static str {
+    CONNECTION_TYPES
+        .iter()
+        .find(|(kind, _)| *kind == proto)
+        .map_or("", |(_, label)| *label)
+}
+
+fn server_matches(tr: &T, server: &Server, query: &str) -> bool {
+    query.is_empty()
+        || server_name(tr, server).to_lowercase().contains(query)
+        || server.address.to_lowercase().contains(query)
+        || net_label(server.net).to_lowercase().contains(query)
+}
+
+fn pick_server(state: &UseReducerHandle<State>, tr: &T, selected: Option<Proto>) -> Html {
     let current = state.draft.as_ref().map(|d| d.server_id);
     let query = state.query.trim().to_lowercase();
     let mut servers: Vec<_> = state
-        .store
-        .servers
-        .iter()
-        .filter(|server| {
-            server_name(tr, server).to_lowercase().contains(&query)
-                || server.address.to_lowercase().contains(&query)
-                || net_label(server.net).to_lowercase().contains(&query)
-        })
+        .servers()
+        .filter(|server| Some(server.proto) == selected)
+        .filter(|server| server_matches(tr, server, &query))
         .collect();
-    servers.sort_by_key(|server| !state.store.starred_servers.contains(&server.id));
+    servers.sort_by_key(|server| {
+        (
+            server.id != RECOMMENDED_MASTER_ID,
+            current != Some(server.id),
+            !state.store.starred_servers.contains(&server.id),
+            server.id >= 1 << 31,
+        )
+    });
     html! {
         <>
             {back_title(state, tr.server)}
+            <div class="field">
+                <div class="kicker" id="connection-label">{tr.connection}</div>
+                <div id="connection-types" class="connection-chips" role="group" aria-labelledby="connection-label">
+                    {for CONNECTION_TYPES.into_iter().map(|(proto, label)| html! {
+                        <button type="button" class="connection-chip" aria-pressed={(selected == Some(proto)).to_string()}
+                            onclick={fire(state, Action::FilterServers(proto))}>{label}</button>
+                    })}
+                </div>
+            </div>
             {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
-            {for servers.into_iter().map(|server| {
+            {for servers.iter().take(state.catalog_limit).map(|server| {
                 let id = server.id;
                 let starred = state.store.starred_servers.contains(&id);
                 html! {
@@ -743,9 +1080,7 @@ fn pick_server(state: &UseReducerHandle<State>, tr: &T) -> Html {
                             <span class="grow">
                                 <b>{server_name(tr, server)}</b>
                                 <small class="hint">{&server.address}</small>
-                                if server.proto == Proto::Odtp {
-                                    <small class="hint">{"Open DMR Terminal"}</small>
-                                }
+                                if id == RECOMMENDED_MASTER_ID { <small class="hint">{tr.recommended}</small> }
                             </span>
                             <span class={net_class(server.net)}>{net_label(server.net)}</span>
                             if current == Some(id) { <span class="check">{"✓"}</span> }
@@ -754,16 +1089,26 @@ fn pick_server(state: &UseReducerHandle<State>, tr: &T) -> Html {
                     </div>
                 }
             })}
+            {catalog_more(state, tr, servers.len())}
         </>
+    }
+}
+
+fn catalog_more(state: &UseReducerHandle<State>, tr: &T, total: usize) -> Html {
+    if total <= state.catalog_limit {
+        return Html::default();
+    }
+    html! {
+        <button type="button" class="wide catalog-more" onclick={fire(state, Action::MoreResults)}>
+            {format!("{} · {} / {total}", tr.show_more, state.catalog_limit)}
+        </button>
     }
 }
 
 fn pick_tg(state: &UseReducerHandle<State>, tr: &T) -> Html {
     let q = state.query.to_lowercase();
     let rows: Vec<_> = state
-        .store
-        .talkgroups
-        .iter()
+        .talkgroups()
         .filter(|tg| {
             q.is_empty()
                 || tg.number.to_string().contains(&q)
@@ -785,7 +1130,8 @@ fn pick_tg(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 {tg_rows(state, tr, &rows, true)}
             }
             <div class="kicker">{tr.all_list}</div>
-            {tg_rows(state, tr, &rows, false)}
+            {tg_rows(state, tr, &rows[..rows.len().min(state.catalog_limit)], false)}
+            {catalog_more(state, tr, rows.len())}
         </>
     }
 }
@@ -1334,6 +1680,7 @@ fn dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
         },
         Some(Dialog::AddContact) => add_contact(state, tr),
         Some(Dialog::Target) => target_dialog(state, tr),
+        Some(Dialog::Endpoint(module)) => endpoint_dialog(state, tr, *module),
     }
 }
 
@@ -1387,12 +1734,73 @@ fn col_line(state: &UseReducerHandle<State>, label: &str, on: bool, column: Colu
     }
 }
 
+fn endpoint_dialog(state: &UseReducerHandle<State>, tr: &T, module: char) -> Html {
+    let Some(profile) = state.active() else {
+        return Html::default();
+    };
+    let proto = state.active_proto();
+    let node = state
+        .query
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|&number| number != 0);
+    let query = state.query.trim().to_lowercase();
+    let mut servers: Vec<_> = state
+        .servers()
+        .filter(|server| proto.shares_endpoints(server.proto) && server_matches(tr, server, &query))
+        .collect();
+    servers.sort_by_key(|server| (server.id != profile.server_id, server.id >= 1 << 31));
+    html! {
+        <div class="overlay">
+            <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="endpoint-title">
+                <h2 id="endpoint-title">{tr.target_h}</h2>
+                if proto.has_node() {
+                    {text_field(state, if proto == Proto::Echolink { "EchoLink Node" } else { "AllStar Node" }, &state.query, false, Field::Query)}
+                    {node_directory(tr, proto)}
+                    <button class="wide primary" disabled={node.is_none()}
+                        onclick={fire(state, Action::SelectEndpoint { server_id: profile.server_id, module, node })}>{tr.use_id}</button>
+                } else {
+                    if proto.has_module() {
+                        {profile_select(state, tr.reflector_module, ('A'..='Z').map(|value| (value.to_string(), value == module)),
+                            |value| value.chars().next().map(Action::EndpointModule))}
+                    }
+                    {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
+                    {for servers.iter().take(state.catalog_limit).map(|server| {
+                        let selected = server.id == profile.server_id && (!proto.has_module() || module == profile.m17_module);
+                        html! {
+                            <button class="srv-row" key={server.id} aria-pressed={selected.to_string()}
+                                onclick={fire(state, Action::SelectEndpoint { server_id: server.id, module, node: None })}>
+                                <span class="grow"><b>{server_name(tr, server)}</b><small class="hint">{&server.address}</small></span>
+                                if selected { <span class="check">{"✓"}</span> }
+                            </button>
+                        }
+                    })}
+                    {catalog_more(state, tr, servers.len())}
+                }
+                <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
+            </div>
+        </div>
+    }
+}
+
+fn node_directory(tr: &T, proto: Proto) -> Html {
+    let (name, url) = if proto == Proto::Echolink {
+        ("EchoLink", "https://secure.echolink.org/logins.jsp")
+    } else {
+        ("AllStarLink", "https://nodes3.allstarlink.org/nodelist/")
+    };
+    html! {
+        <a class="node-directory" href={url} target="_blank" rel="noopener noreferrer">
+            {format!("{} · {name} ↗", tr.directory)}
+        </a>
+    }
+}
+
 fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
     let q = state.query.to_lowercase();
     let groups: Vec<_> = state
-        .store
-        .talkgroups
-        .iter()
+        .talkgroups()
         .filter(|tg| {
             q.is_empty()
                 || tg.number.to_string().contains(&q)
@@ -1406,11 +1814,12 @@ fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 <h2>{tr.talkgroup}</h2>
                 {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
                 <div class="kicker">{tr.group_call}</div>
-                {for groups.iter().take(30).map(|tg| {
+                {for groups.iter().take(state.catalog_limit).map(|tg| {
                     let id = tg.id;
                     let d = state.dispatcher();
                     html! { <button class="srv-row" onclick={Callback::from(move |_| d.dispatch(Action::SelectLiveTg(id)))}><span class="grow">{tg_title(tr, tg)}</span></button> }
                 })}
+                {catalog_more(state, tr, groups.len())}
                 <div class="kicker">{tr.private_call}</div>
                 {text_field(state, tr.dial_ph, &state.dial, false, Field::Dial)}
                 <button class="wide" onclick={fire(state, Action::DialPrivate)}>{tr.use_id}</button>
@@ -1634,6 +2043,14 @@ fn net_label(net: Net) -> &'static str {
         Net::P25 => "P25",
         Net::Ysf => "YSF DN",
         Net::Fcs => "FCS DN",
+        Net::YsfVw => "YSF VW",
+        Net::FcsVw => "FCS VW",
+        Net::Nxdn => "NXDN",
+        Net::Ref => "D-STAR REF",
+        Net::Xrf => "D-STAR XRF",
+        Net::Dcs => "D-STAR DCS",
+        Net::Iax2 => "AllStar / IAX2",
+        Net::EchoLink => "EchoLink",
     }
 }
 fn net_class(net: Net) -> &'static str {
@@ -1643,7 +2060,8 @@ fn net_class(net: Net) -> &'static str {
         Net::Ipsc2 => "net ipsc",
         Net::M17 => "net",
         Net::P25 => "net",
-        Net::Ysf | Net::Fcs => "net",
+        Net::Ysf | Net::Fcs | Net::YsfVw | Net::FcsVw | Net::Nxdn => "net",
+        Net::Ref | Net::Xrf | Net::Dcs | Net::Iax2 | Net::EchoLink => "net",
     }
 }
 

@@ -1,4 +1,9 @@
 T {
+    advanced: "Erweiterte Einstellungen",
+    show_more: "Mehr anzeigen",
+    recommended: "Empfohlen",
+    choose_endpoint: "Wähle auf der Radio-Ansicht ein gültiges Ziel.",
+    reflector_module: "Modul",
     scan: "Favoriten scannen",
     stop_scan: "Stoppen Sie den Scan",
     scan_need: "Fügen Sie zunächst eine bevorzugte Gesprächsgruppe hinzu.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Noch keine Kontakte. Wählen Sie eine ID oder fügen Sie eine hinzu.",
     essid_bad: "ESSID ist leer oder eine Zahl von 1 bis 99.",
     name_needed: "Rufzeichen und eine 7-stellige DMR-ID sind erforderlich.",
+    qso_share: "Auf der QSO-Karte teilen",
+    qso_share_help: "Während Sie verbunden sind, zeigen Sie anderen CallSlot-Benutzern Ihr Rufzeichen, Ihren Funkmodus, Ihren Sendestatus und Ihr ungefähres Planquadrat.",
 }

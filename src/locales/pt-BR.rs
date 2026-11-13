@@ -1,4 +1,9 @@
 T {
+    advanced: "Configurações avançadas",
+    show_more: "Mostrar mais",
+    recommended: "Recomendado",
+    choose_endpoint: "Escolha um destino válido na tela Rádio.",
+    reflector_module: "Módulo",
     scan: "Digitalizar favoritos",
     stop_scan: "Parar verificação",
     scan_need: "Adicione um grupo de conversa favorito primeiro.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Nenhum contato ainda. Disque um ID ou adicione um.",
     essid_bad: "ESSID está vazio ou é um número de 1 a 99.",
     name_needed: "São necessários indicativo e um ID DMR de 7 dígitos.",
+    qso_share: "Compartilhar no mapa QSO",
+    qso_share_help: "Enquanto estiver conectado, mostre seu indicativo, modo de rádio, status de transmissão e quadrado aproximado da grade para outros usuários do CallSlot.",
 }

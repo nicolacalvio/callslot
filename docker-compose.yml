@@ -10,6 +10,14 @@ services:
       CALLSLOT_VOCODER: /usr/local/lib/libcallslot-vocoder.so
       CALLSLOT_MASTERS: brandmeister.network,tgif.network,ipsc2.net,opendmr.net,xreflector.net
       CALLSLOT_USAGE_LOG: /var/log/callslot/usage.csv
+      CALLSLOT_IAX2_ALLOW: ${CALLSLOT_IAX2_ALLOW:-}
+      CALLSLOT_IAX2_USERNAME: ${CALLSLOT_IAX2_USERNAME:-}
+      CALLSLOT_IAX2_SECRET: ${CALLSLOT_IAX2_SECRET:-}
+      CALLSLOT_IAX2_CONTEXT: ${CALLSLOT_IAX2_CONTEXT:-}
+      CALLSLOT_IAX2_ACCESS_TOKEN: ${CALLSLOT_IAX2_ACCESS_TOKEN:-}
+      CALLSLOT_ECHOLINK_PROXY: ${CALLSLOT_ECHOLINK_PROXY:-}
+      CALLSLOT_ECHOLINK_PROXY_PASSWORD: ${CALLSLOT_ECHOLINK_PROXY_PASSWORD:-}
+      CALLSLOT_ECHOLINK_DIRECTORY: ${CALLSLOT_ECHOLINK_DIRECTORY:-}
     volumes:
       - usage:/var/log/callslot
     networks:

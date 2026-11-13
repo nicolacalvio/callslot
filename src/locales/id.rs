@@ -1,4 +1,9 @@
 T {
+    advanced: "Setelan lanjutan",
+    show_more: "Tampilkan lainnya",
+    recommended: "Disarankan",
+    choose_endpoint: "Pilih tujuan yang valid dari layar Radio.",
+    reflector_module: "Modul",
     scan: "Pindai favorit",
     stop_scan: "Hentikan pemindaian",
     scan_need: "Tambahkan grup bicara favorit terlebih dahulu.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Belum ada kontak. Tekan ID atau tambahkan satu.",
     essid_bad: "ESSID kosong atau angka dari 1 hingga 99.",
     name_needed: "Diperlukan tanda panggilan dan ID DMR 7 digit.",
+    qso_share: "Bagikan di peta QSO",
+    qso_share_help: "Saat terhubung, tunjukkan tanda panggilan Anda, mode radio, status transmisi, dan perkiraan kotak grid ke pengguna CallSlot lainnya.",
 }

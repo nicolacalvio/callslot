@@ -100,10 +100,12 @@
         catch (e) { return "ERR:" + (e && e.message ? e.message : "read"); }
       };
       var dmrDirectory = null;
+      var dmrLookups = new Map();
       function parseDmrDirectory(text) {
         var rows = new Map();
         for (var line of text.split(/\r?\n/)) {
           var match = /^(\d{6,7})\s+([a-z0-9/-]{3,10})(?=\s|$)/i.exec(line.trim());
+          if (!match) match = /^"?(\d{6,7})"?\s*[,;]\s*"?([a-z0-9/-]{3,10})"?(?=\s*[,;]|\s*$)/i.exec(line.trim());
           if (match) rows.set(Number(match[1]), match[2].toUpperCase());
         }
         return rows;
@@ -143,7 +145,24 @@
             return parseDmrDirectory(text || "");
           }).catch(function () { return new Map(); });
         }
-        return (await dmrDirectory).get(id) || "";
+        var saved = (await dmrDirectory).get(id);
+        if (saved) return saved;
+        if (!Number.isInteger(id) || id < 1000000 || id > 9999999) return "";
+        var lookup = dmrLookups.get(id);
+        if (!lookup || lookup.until <= Date.now()) {
+          if (dmrLookups.size >= 500) dmrLookups.delete(dmrLookups.keys().next().value);
+          lookup = {until: Date.now() + 30000};
+          lookup.result = fetch("/api/callslot-callsign.php?id=" + id)
+            .then(function (response) {
+              if (!response.ok) throw new Error("Callsign lookup unavailable");
+              return response.json();
+            }).then(function (entry) {
+              lookup.until = Date.now() + (entry.callsign ? 86400000 : 900000);
+              return entry.callsign || "";
+            }).catch(function () { return ""; });
+          dmrLookups.set(id, lookup);
+        }
+        return lookup.result;
       };
     })();
   </script>
@@ -361,7 +380,8 @@
             var msg;
             try { msg = JSON.parse(ev.data); } catch (e) { return; }
             emit(msg);
-            if (msg.op === "rx" && msg.active && msg.src && !msg.callsign) {
+            if ((cfg.proto === "homebrew" || cfg.proto === "odtp") &&
+                msg.op === "rx" && msg.active && msg.src && !msg.callsign) {
               window.callslotLookupDmrId(msg.src).then(function (callsign) {
                 if (callsign && mine === air.generation) {
                   emit({ op: "caller", src: msg.src, callsign: callsign });

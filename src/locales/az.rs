@@ -1,4 +1,9 @@
 T {
+    advanced: "Qabaqcıl ayarlar",
+    show_more: "Daha çox göstər",
+    recommended: "Tövsiyə olunur",
+    choose_endpoint: "Radio ekranından etibarlı təyinat seçin.",
+    reflector_module: "Modul",
     scan: "Scan favourites",
     stop_scan: "Stop scan",
     scan_need: "Əvvəlcə sevimli müzakirə qrupunu əlavə edin.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Hələ kontakt yoxdur. ID yığın və ya əlavə edin.",
     essid_bad: "ESSID boşdur və ya 1-dən 99-a qədər rəqəmdir.",
     name_needed: "Zəng işarəsi və 7 rəqəmli DMR ID tələb olunur.",
+    qso_share: "QSO xəritəsində paylaşın",
+    qso_share_help: "Qoşularkən zəng işarənizi, radio rejiminizi göstərin, statusunuzu və təxmini şəbəkə kvadratını digər CallSlot istifadəçilərinə göstərin.",
 }

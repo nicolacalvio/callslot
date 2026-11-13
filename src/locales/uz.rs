@@ -1,4 +1,9 @@
 T {
+    advanced: "Kengaytirilgan sozlamalar",
+    show_more: "Ko‘proq ko‘rsatish",
+    recommended: "Tavsiya etiladi",
+    choose_endpoint: "Radio ekranidan yaroqli manzilni tanlang.",
+    reflector_module: "Modul",
     scan: "Sevimlilarni skanerlash",
     stop_scan: "Skanerlashni to'xtating",
     scan_need: "Avval sevimli suhbat guruhini qo'shing.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Hozircha kontaktlar yoʻq. ID raqamini tering yoki qo'shing.",
     essid_bad: "ESSID bo'sh yoki 1 dan 99 gacha bo'lgan raqam.",
     name_needed: "Chaqiruv belgisi va 7 xonali DMR identifikatori talab qilinadi.",
+    qso_share: "QSO xaritasida baham ko'ring",
+    qso_share_help: "Ulanganda boshqa CallSlot foydalanuvchilariga qo‘ng‘iroq belgisi, radio rejimi, uzatish holati va taxminiy kvadrat kvadratini ko‘rsating.",
 }

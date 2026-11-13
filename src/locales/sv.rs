@@ -1,4 +1,9 @@
 T {
+    advanced: "Avancerade inställningar",
+    show_more: "Visa fler",
+    recommended: "Rekommenderas",
+    choose_endpoint: "Välj en giltig destination på radioskärmen.",
+    reflector_module: "Modul",
     scan: "Skanna favoriter",
     stop_scan: "Stoppa skanningen",
     scan_need: "Lägg till en favoritsamtalgrupp först.",
@@ -282,4 +287,6 @@ T {
     private_empty: "Inga kontakter än. Slå ett ID eller lägg till ett.",
     essid_bad: "ESSID är tomt eller ett nummer från 1 till 99.",
     name_needed: "Anropssignal och ett 7-siffrigt DMR-ID krävs.",
+    qso_share: "Dela på QSO-karta",
+    qso_share_help: "Medan du är ansluten, visa din anropssignal, radioläge, sändningsstatus och ungefärlig rutnätsruta för andra CallSlot-användare.",
 }

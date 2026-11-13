@@ -2,10 +2,16 @@
 
 use crate::aprs;
 use crate::dmr::{self, Call, Inbound, Tx};
+use crate::dmr_sms;
+use crate::dstar;
+use crate::echolink;
 use crate::geo;
+use crate::iax2;
 use crate::m17_voice;
+use crate::nxdn;
 use crate::odtp;
 use crate::p25_voice;
+use crate::qso_map;
 use crate::usage_log::UsageLog;
 use crate::vocoder::Vocoder;
 use crate::ysf_voice;
@@ -33,13 +39,18 @@ enum Wire {
     Odtp,
     M17 { reflector: String, module: u8 },
     P25,
-    Ysf { fcs: bool },
+    Ysf { fcs: bool, vw: bool },
+    Nxdn { ran: u8 },
+    Dstar { flavor: &'static str, module: u8 },
+    Iax2,
+    EchoLink,
 }
 
 struct Open {
     wire: Wire,
     host: String,
     port: u16,
+    target: String,
     dmr_id: u32,
     essid: u8,
     password: String,
@@ -95,6 +106,13 @@ struct Link {
     burst: Option<Burst>,
     queued_open: Option<u32>,
     scan_dst: Option<u32>,
+    sms_rx: dmr_sms::Reassembler,
+    sms_tx: Option<SmsTx>,
+}
+
+struct SmsTx {
+    frames: VecDeque<[u8; 55]>,
+    due: Instant,
 }
 
 struct Burst {
@@ -125,10 +143,12 @@ pub fn serve() -> Result<(), String> {
         TcpListener::bind(&bind).map_err(|err| format!("ws://{bind} is not available: {err}"))?;
     println!("Callslot bridge listening on ws://{bind}");
     let active = Arc::new(AtomicUsize::new(0));
+    let qso = Arc::new(qso_map::Directory::default());
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let active = Arc::clone(&active);
         let usage_log = usage_log.clone();
+        let qso = qso.clone();
         thread::spawn(move || {
             let Ok(mut socket) = accept(stream) else {
                 return;
@@ -140,7 +160,7 @@ pub fn serve() -> Result<(), String> {
                 return;
             }
             let _release = SessionRelease(active);
-            talk(&mut socket, usage_log.as_deref());
+            talk(&mut socket, usage_log.as_deref(), qso.join());
         });
     }
     Ok(())
@@ -171,7 +191,7 @@ impl Drop for SessionRelease {
     }
 }
 
-fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>) {
+fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>, mut qso: qso_map::Member) {
     let mut live: Option<Live> = None;
     let started = Instant::now();
     let mut marked = Instant::now();
@@ -186,8 +206,10 @@ fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>) {
         match socket.read() {
             Ok(Message::Text(text)) => {
                 if let Some(live) = live.as_mut() {
-                    if let Some(reply) = live.on_text(&text) {
-                        send_json(socket, &reply);
+                    if !qso.command(&text) {
+                        if let Some(reply) = live.on_text(&text) {
+                            send_json(socket, &reply);
+                        }
                     }
                 } else if let Some(open) = parse_open(&text) {
                     let kind = match &open.wire {
@@ -195,11 +217,24 @@ fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>) {
                         Wire::Odtp => "odtp",
                         Wire::M17 { .. } => "m17",
                         Wire::P25 => "p25",
-                        Wire::Ysf { fcs: true } => "fcs",
-                        Wire::Ysf { fcs: false } => "ysf",
+                        Wire::Ysf {
+                            fcs: true,
+                            vw: true,
+                        } => "fcs-vw",
+                        Wire::Ysf {
+                            fcs: false,
+                            vw: true,
+                        } => "ysf-vw",
+                        Wire::Ysf { fcs: true, .. } => "fcs",
+                        Wire::Ysf { fcs: false, .. } => "ysf",
+                        Wire::Nxdn { .. } => "nxdn",
+                        Wire::Dstar { flavor, .. } => flavor,
+                        Wire::Iax2 => "iax2",
+                        Wire::EchoLink => "echolink",
                     };
                     match Live::connect(open) {
                         Ok(ready) => {
+                            qso.identify(&ready.callsign, kind);
                             println!(
                                 "session {kind} {} -> {}:{}",
                                 ready.dmr_id, ready.host, ready.port
@@ -245,6 +280,9 @@ fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>) {
             return;
         }
         let transmitting = live.is_transmitting();
+        if let Some(snapshot) = qso.poll(live.online_started, transmitting) {
+            send_json(socket, &snapshot);
+        }
         if transmitting != tx_polling {
             tx_polling = transmitting;
             let timeout = if transmitting { TX_POLL } else { SOCKET_POLL };
@@ -273,16 +311,24 @@ enum Kind {
     M17(m17_voice::Link),
     P25(p25_voice::Link),
     Ysf(ysf_voice::Link),
+    Nxdn(nxdn::Link),
+    Dstar(dstar::Link),
+    Iax2(iax2::Link),
+    EchoLink(echolink::Link),
 }
 
 impl Live {
     fn is_transmitting(&self) -> bool {
         match &self.kind {
-            Kind::Homebrew(link, _) => link.keyed || link.burst.is_some(),
+            Kind::Homebrew(link, _) => link.keyed || link.burst.is_some() || link.sms_tx.is_some(),
             Kind::Odtp(link, _) => link.is_transmitting(),
             Kind::M17(link) => link.is_transmitting(),
             Kind::P25(link) => link.is_transmitting(),
             Kind::Ysf(link) => link.is_transmitting(),
+            Kind::Nxdn(link) => link.is_transmitting(),
+            Kind::Dstar(link) => link.is_transmitting(),
+            Kind::Iax2(link) => link.is_transmitting(),
+            Kind::EchoLink(link) => link.is_transmitting(),
         }
     }
 
@@ -324,8 +370,81 @@ impl Live {
                 dmr_id,
                 open.dst,
             )?),
-            Wire::Ysf { fcs } => {
-                Kind::Ysf(ysf_voice::Link::connect(&host, port, &open.callsign, *fcs)?)
+            Wire::Ysf { fcs, vw } => Kind::Ysf(ysf_voice::Link::connect(
+                &host,
+                port,
+                &open.callsign,
+                *fcs,
+                *vw,
+                &open.target,
+            )?),
+            Wire::Nxdn { ran } => Kind::Nxdn(nxdn::Link::connect(
+                &host,
+                port,
+                &open.callsign,
+                dmr_id,
+                open.dst,
+                *ran,
+            )?),
+            Wire::Dstar { flavor, module } => {
+                let (allowed_port, reflector) = match *flavor {
+                    "ref" => (20001, "REF478"),
+                    "xrf" => (30001, "XRF478"),
+                    _ => (30051, "DCS478"),
+                };
+                let requested = if open.target.is_empty() {
+                    reflector
+                } else {
+                    &open.target
+                };
+                let existing = host.eq_ignore_ascii_case("urf.hamvillage.org")
+                    && port == allowed_port
+                    && requested == reflector;
+                if !existing && !crate::radio_catalog::allows(flavor, &host, port, requested) {
+                    return Err("master");
+                }
+                Kind::Dstar(dstar::Link::connect(
+                    &host,
+                    port,
+                    &open.callsign,
+                    requested,
+                    *module,
+                    flavor,
+                )?)
+            }
+            Wire::Iax2 => {
+                let token = std::env::var("CALLSLOT_IAX2_ACCESS_TOKEN").map_err(|_| "master")?;
+                let difference = Sha256::digest(token.as_bytes())
+                    .into_iter()
+                    .zip(Sha256::digest(open.password.as_bytes()))
+                    .fold(0u8, |different, (expected, actual)| {
+                        different | (expected ^ actual)
+                    });
+                if token.len() < 24 || difference != 0 {
+                    return Err("rejected_auth");
+                }
+                Kind::Iax2(iax2::Link::connect(&host, port, &open.callsign, open.dst)?)
+            }
+            Wire::EchoLink => {
+                let proxy = std::env::var("CALLSLOT_ECHOLINK_PROXY").map_err(|_| "master")?;
+                let proxy_addr = proxy.parse().map_err(|_| "master")?;
+                let proxy_password =
+                    std::env::var("CALLSLOT_ECHOLINK_PROXY_PASSWORD").map_err(|_| "master")?;
+                let directory =
+                    std::env::var("CALLSLOT_ECHOLINK_DIRECTORY").map_err(|_| "master")?;
+                let directory_addr = directory.parse().map_err(|_| "master")?;
+                if !routable(IpAddr::V4(directory_addr)) {
+                    return Err("master");
+                }
+                Kind::EchoLink(echolink::Link::connect(echolink::Config {
+                    proxy_addr,
+                    proxy_password: &proxy_password,
+                    directory_addr,
+                    callsign: &open.callsign,
+                    directory_password: &open.password,
+                    target_node: open.dst,
+                    gsm_library: None,
+                })?)
             }
         };
         Ok(Self {
@@ -361,6 +480,22 @@ impl Live {
                 link.on_text(text);
                 None
             }
+            Kind::Nxdn(link) => {
+                link.on_text(text);
+                None
+            }
+            Kind::Dstar(link) => {
+                link.on_text(text);
+                None
+            }
+            Kind::Iax2(link) => {
+                link.on_text(text);
+                None
+            }
+            Kind::EchoLink(link) => {
+                link.on_text(text);
+                None
+            }
         }
     }
 
@@ -390,6 +525,10 @@ impl Live {
             Kind::M17(link) => link.push_pcm(bytes),
             Kind::P25(link) => link.push_pcm(bytes),
             Kind::Ysf(link) => link.push_pcm(bytes),
+            Kind::Nxdn(link) => link.push_pcm(bytes),
+            Kind::Dstar(link) => link.push_pcm(bytes),
+            Kind::Iax2(link) => link.push_pcm(bytes),
+            Kind::EchoLink(link) => link.push_pcm(bytes),
         }
     }
 
@@ -404,6 +543,10 @@ impl Live {
             Kind::M17(link) => link.poll(socket),
             Kind::P25(link) => link.poll(socket),
             Kind::Ysf(link) => link.poll(socket),
+            Kind::Nxdn(link) => link.poll(socket),
+            Kind::Dstar(link) => link.poll(socket),
+            Kind::Iax2(link) => link.poll(socket),
+            Kind::EchoLink(link) => link.poll(socket),
         };
         if detail.is_some() {
             return detail;
@@ -414,6 +557,10 @@ impl Live {
             Kind::M17(link) => link.is_online(),
             Kind::P25(link) => link.is_online(),
             Kind::Ysf(link) => link.is_online(),
+            Kind::Nxdn(link) => link.is_online(),
+            Kind::Dstar(link) => link.is_online(),
+            Kind::Iax2(link) => link.is_online(),
+            Kind::EchoLink(link) => link.is_online(),
         };
         if online && !self.online_started {
             self.online_started = true;
@@ -444,6 +591,10 @@ impl Live {
             Kind::M17(link) => link.disconnect(),
             Kind::P25(link) => link.disconnect(),
             Kind::Ysf(link) => link.disconnect(),
+            Kind::Nxdn(link) => link.disconnect(),
+            Kind::Dstar(link) => link.disconnect(),
+            Kind::Iax2(link) => link.disconnect(),
+            Kind::EchoLink(link) => link.disconnect(),
         }
     }
 }
@@ -496,6 +647,8 @@ impl Link {
             burst: None,
             queued_open: None,
             scan_dst: None,
+            sms_rx: dmr_sms::Reassembler::default(),
+            sms_tx: None,
         })
     }
 
@@ -508,6 +661,12 @@ impl Link {
             return None;
         };
         match value.get("op").and_then(|item| item.as_str()) {
+            Some("sms") => {
+                let queued = self.queue_sms(&value);
+                Some(
+                    serde_json::json!({"op":"sms","state":if queued { "queued" } else { "failed" }}),
+                )
+            }
             Some("ptt") => {
                 let down = value
                     .get("down")
@@ -594,7 +753,11 @@ impl Link {
             self.last_ping = Instant::now();
         }
         if matches!(self.phase, Phase::Online) {
-            self.pace(vocoder);
+            if self.sms_tx.is_some() {
+                self.pace_sms(socket);
+            } else {
+                self.pace(vocoder);
+            }
             self.rx_gap(socket);
         }
         None
@@ -613,6 +776,17 @@ impl Link {
             return self.on_ack(buf, socket);
         }
         if matches!(self.phase, Phase::Online) {
+            if buf.len() == 55 && starts(buf, b"DMRD") && matches!(buf[15] & 0x3f, 0x26 | 0x27) {
+                if let Ok(Some(sms)) = self.sms_rx.push(buf) {
+                    if sms.private_call && sms.dst == self.call.src {
+                        send_json(
+                            socket,
+                            &serde_json::json!({"op":"sms","state":"rx","src":sms.src,"text":sms.text}),
+                        );
+                    }
+                }
+                return None;
+            }
             self.on_dmrd(buf, vocoder, socket);
         }
         None
@@ -733,7 +907,7 @@ impl Link {
     }
 
     fn set_ptt(&mut self, down: bool) {
-        if !matches!(self.phase, Phase::Online) {
+        if !matches!(self.phase, Phase::Online) || self.sms_tx.is_some() {
             return;
         }
         if down && self.keyed {
@@ -843,7 +1017,11 @@ impl Link {
     }
 
     fn start_burst(&mut self, dst: u32, private_call: bool) -> bool {
-        if !matches!(self.phase, Phase::Online) || self.keyed || self.burst.is_some() {
+        if !matches!(self.phase, Phase::Online)
+            || self.keyed
+            || self.burst.is_some()
+            || self.sms_tx.is_some()
+        {
             return false;
         }
         let call = Call {
@@ -868,6 +1046,70 @@ impl Link {
             arm_reset: true,
         });
         true
+    }
+
+    fn queue_sms(&mut self, value: &serde_json::Value) -> bool {
+        use std::hash::BuildHasher;
+        if !self.is_online()
+            || self.keyed
+            || self.burst.is_some()
+            || self.playing.is_some()
+            || self.sms_tx.is_some()
+        {
+            return false;
+        }
+        let Some(dst) = value["dst"]
+            .as_u64()
+            .and_then(|dst| u32::try_from(dst).ok())
+        else {
+            return false;
+        };
+        let Some(text) = value["text"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+        else {
+            return false;
+        };
+        let call = Call {
+            dst,
+            private_call: true,
+            ..self.call.clone()
+        };
+        let stream =
+            (std::collections::hash_map::RandomState::new().hash_one(Instant::now()) as u32).max(1);
+        let Ok(frames) = dmr_sms::encode(&call, stream, 0, text) else {
+            return false;
+        };
+        self.sms_tx = Some(SmsTx {
+            frames: frames.into(),
+            due: Instant::now(),
+        });
+        true
+    }
+
+    fn pace_sms(&mut self, socket: &mut WebSocket<TcpStream>) {
+        let Some(tx) = self.sms_tx.as_mut().filter(|tx| Instant::now() >= tx.due) else {
+            return;
+        };
+        let Some(frame) = tx.frames.front() else {
+            return;
+        };
+        let result = self.udp.send(frame);
+        if result
+            .as_ref()
+            .is_err_and(|err| err.kind() == ErrorKind::WouldBlock)
+        {
+            return;
+        }
+        tx.frames.pop_front();
+        tx.due = Instant::now() + PACE;
+        if result.is_err() || tx.frames.is_empty() {
+            self.sms_tx = None;
+            send_json(
+                socket,
+                &serde_json::json!({"op":"sms","state":if result.is_ok() { "sent" } else { "failed" }}),
+            );
+        }
     }
 
     fn service_burst(&mut self, vocoder: &Vocoder) {
@@ -1246,8 +1488,38 @@ fn parse_open(text: &str) -> Option<Open> {
     let wire = match value["proto"].as_str() {
         Some("odtp") => Wire::Odtp,
         Some("p25") => Wire::P25,
-        Some("ysf") => Wire::Ysf { fcs: false },
-        Some("fcs") => Wire::Ysf { fcs: true },
+        Some("iax2") => Wire::Iax2,
+        Some("echolink") => Wire::EchoLink,
+        Some("ref" | "xrf" | "dcs") => {
+            let flavor = match value["proto"].as_str()? {
+                "ref" => "ref",
+                "xrf" => "xrf",
+                _ => "dcs",
+            };
+            let [module] = value["module"].as_str()?.as_bytes() else {
+                return None;
+            };
+            if !module.is_ascii_uppercase() {
+                return None;
+            }
+            Wire::Dstar {
+                flavor,
+                module: *module,
+            }
+        }
+        Some("ysf" | "ysfvw" | "fcs" | "fcsvw") => {
+            let proto = value["proto"].as_str()?;
+            Wire::Ysf {
+                fcs: proto.starts_with("fcs"),
+                vw: proto.ends_with("vw"),
+            }
+        }
+        Some("nxdn") => Wire::Nxdn {
+            ran: value["ran"]
+                .as_u64()
+                .and_then(|ran| u8::try_from(ran).ok())
+                .filter(|&ran| ran <= 63)?,
+        },
         Some("m17") => {
             let module = value["module"].as_str()?.as_bytes();
             if module.len() != 1 || !module[0].is_ascii_uppercase() {
@@ -1297,6 +1569,7 @@ fn parse_open(text: &str) -> Option<Open> {
         wire,
         host,
         port,
+        target: value["target"].as_str().unwrap_or_default().to_owned(),
         lat,
         lon,
         aprs,
@@ -1305,7 +1578,24 @@ fn parse_open(text: &str) -> Option<Open> {
             .and_then(|id| u32::try_from(id).ok())
         {
             Some(id) => id,
-            None if matches!(value["proto"].as_str(), Some("m17" | "ysf" | "fcs")) => 0,
+            None if matches!(
+                value["proto"].as_str(),
+                Some(
+                    "m17"
+                        | "ysf"
+                        | "fcs"
+                        | "ysfvw"
+                        | "fcsvw"
+                        | "ref"
+                        | "xrf"
+                        | "dcs"
+                        | "iax2"
+                        | "echolink"
+                )
+            ) =>
+            {
+                0
+            }
             None => return None,
         },
         essid: value

@@ -304,6 +304,9 @@
       }
       function bridgeUrl() {
         var host = location.hostname;
+        if (host === "iu3nnx.com" || host === "www.iu3nnx.com") {
+          return "wss://orarioo.it/iu3nnx/air";
+        }
         if (host === "localhost" || host === "127.0.0.1" || host === "[::1]") {
           return "ws://127.0.0.1:8770";
         }

@@ -1059,39 +1059,41 @@ fn pick_server(state: &UseReducerHandle<State>, tr: &T, selected: Option<Proto>)
         )
     });
     html! {
-        <>
-            {back_title(state, tr.server)}
-            <div class="field">
-                <div class="kicker" id="connection-label">{tr.connection}</div>
-                <div id="connection-types" class="connection-chips" role="group" aria-labelledby="connection-label">
-                    {for CONNECTION_TYPES.into_iter().map(|(proto, label)| html! {
-                        <button type="button" class="connection-chip" aria-pressed={(selected == Some(proto)).to_string()}
-                            onclick={fire(state, Action::FilterServers(proto))}>{label}</button>
-                    })}
-                </div>
-            </div>
-            {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
-            {for servers.iter().take(state.catalog_limit).map(|server| {
-                let id = server.id;
-                let starred = state.store.starred_servers.contains(&id);
-                html! {
-                    <div class="row" key={id}>
-                        <button class="srv-row grow" onclick={fire(state, Action::DraftServer(id))}>
-                            <span class="grow">
-                                <b>{server_name(tr, server)}</b>
-                                <small class="hint">{&server.address}</small>
-                                if id == RECOMMENDED_MASTER_ID { <small class="hint">{tr.recommended}</small> }
-                            </span>
-                            <span class={net_class(server.net)}>{net_label(server.net)}</span>
-                            if current == Some(id) { <span class="check">{"✓"}</span> }
-                        </button>
-                        <button class="mini" aria-label={tr.favourite_server} aria-pressed={starred.to_string()} onclick={fire(state, Action::ToggleServerStar(id))}>{if starred { "★" } else { "☆" }}</button>
+            <>
+                {back_title(state, tr.server)}
+                <div class="field">
+                    <div class="kicker" id="connection-label">{tr.connection}</div>
+                    <div id="connection-types" class="connection-chips" role="group" aria-labelledby="connection-label">
+                        {for CONNECTION_TYPES.into_iter().map(|(proto, label)| html! {
+                            <button type="button" class="connection-chip" aria-pressed={(selected == Some(proto)).to_string()}
+                                onclick={fire(state, Action::FilterServers(proto))}>{label}</button>
+                        })}
                     </div>
-                }
-            })}
-            {catalog_more(state, tr, servers.len())}
-        </>
-    }
+                </div>
+                {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
+                <div class="results">
+                {for servers.iter().take(state.catalog_limit).map(|server| {
+                    let id = server.id;
+                    let starred = state.store.starred_servers.contains(&id);
+                    html! {
+                        <div class="row" key={id}>
+                            <button class="srv-row grow" onclick={fire(state, Action::DraftServer(id))}>
+                                <span class="grow">
+                                    <b>{server_name(tr, server)}</b>
+                                    <small class="hint">{&server.address}</small>
+                                    if id == RECOMMENDED_MASTER_ID { <small class="hint">{tr.recommended}</small> }
+                                </span>
+                                <span class={net_class(server.net)}>{net_label(server.net)}</span>
+                                if current == Some(id) { <span class="check">{"✓"}</span> }
+                            </button>
+                            <button class="mini" aria-label={tr.favourite_server} aria-pressed={starred.to_string()} onclick={fire(state, Action::ToggleServerStar(id))}>{if starred { "★" } else { "☆" }}</button>
+                        </div>
+                    }
+                })}
+                </div>
+                {catalog_more(state, tr, servers.len())}
+            </>
+        }
 }
 
 fn catalog_more(state: &UseReducerHandle<State>, tr: &T, total: usize) -> Html {
@@ -1752,36 +1754,38 @@ fn endpoint_dialog(state: &UseReducerHandle<State>, tr: &T, module: char) -> Htm
         .collect();
     servers.sort_by_key(|server| (server.id != profile.server_id, server.id >= 1 << 31));
     html! {
-        <div class="overlay">
-            <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="endpoint-title">
-                <h2 id="endpoint-title">{tr.target_h}</h2>
-                if proto.has_node() {
-                    {text_field(state, if proto == Proto::Echolink { "EchoLink Node" } else { "AllStar Node" }, &state.query, false, Field::Query)}
-                    {node_directory(tr, proto)}
-                    <button class="wide primary" disabled={node.is_none()}
-                        onclick={fire(state, Action::SelectEndpoint { server_id: profile.server_id, module, node })}>{tr.use_id}</button>
-                } else {
-                    if proto.has_module() {
-                        {profile_select(state, tr.reflector_module, ('A'..='Z').map(|value| (value.to_string(), value == module)),
-                            |value| value.chars().next().map(Action::EndpointModule))}
-                    }
-                    {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
-                    {for servers.iter().take(state.catalog_limit).map(|server| {
-                        let selected = server.id == profile.server_id && (!proto.has_module() || module == profile.m17_module);
-                        html! {
-                            <button class="srv-row" key={server.id} aria-pressed={selected.to_string()}
-                                onclick={fire(state, Action::SelectEndpoint { server_id: server.id, module, node: None })}>
-                                <span class="grow"><b>{server_name(tr, server)}</b><small class="hint">{&server.address}</small></span>
-                                if selected { <span class="check">{"✓"}</span> }
-                            </button>
+            <div class="overlay">
+                <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="endpoint-title">
+                    <h2 id="endpoint-title">{tr.target_h}</h2>
+                    if proto.has_node() {
+                        {text_field(state, if proto == Proto::Echolink { "EchoLink Node" } else { "AllStar Node" }, &state.query, false, Field::Query)}
+                        {node_directory(tr, proto)}
+                        <button class="wide primary" disabled={node.is_none()}
+                            onclick={fire(state, Action::SelectEndpoint { server_id: profile.server_id, module, node })}>{tr.use_id}</button>
+                    } else {
+                        if proto.has_module() {
+                            {profile_select(state, tr.reflector_module, ('A'..='Z').map(|value| (value.to_string(), value == module)),
+                                |value| value.chars().next().map(Action::EndpointModule))}
                         }
-                    })}
+                        {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
+                        <div class="results">
+                    {for servers.iter().take(state.catalog_limit).map(|server| {
+                            let selected = server.id == profile.server_id && (!proto.has_module() || module == profile.m17_module);
+                            html! {
+                                <button class="srv-row" key={server.id} aria-pressed={selected.to_string()}
+                                    onclick={fire(state, Action::SelectEndpoint { server_id: server.id, module, node: None })}>
+                                    <span class="grow"><b>{server_name(tr, server)}</b><small class="hint">{&server.address}</small></span>
+                                    if selected { <span class="check">{"✓"}</span> }
+                                </button>
+                            }
+                        })}
+                        </div>
                     {catalog_more(state, tr, servers.len())}
-                }
-                <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
+                    }
+                    <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
+                </div>
             </div>
-        </div>
-    }
+        }
 }
 
 fn node_directory(tr: &T, proto: Proto) -> Html {
@@ -1809,30 +1813,34 @@ fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
         .cloned()
         .collect();
     html! {
-        <div class="overlay">
-            <div class="sheet">
-                <h2>{tr.talkgroup}</h2>
-                {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
-                <div class="kicker">{tr.group_call}</div>
+            <div class="overlay">
+                <div class="sheet">
+                    <h2>{tr.talkgroup}</h2>
+                    {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
+                    <div class="kicker">{tr.group_call}</div>
+                    <div class="results">
                 {for groups.iter().take(state.catalog_limit).map(|tg| {
-                    let id = tg.id;
-                    let d = state.dispatcher();
-                    html! { <button class="srv-row" onclick={Callback::from(move |_| d.dispatch(Action::SelectLiveTg(id)))}><span class="grow">{tg_title(tr, tg)}</span></button> }
-                })}
+                        let id = tg.id;
+                        let d = state.dispatcher();
+                        html! { <button class="srv-row" onclick={Callback::from(move |_| d.dispatch(Action::SelectLiveTg(id)))}><span class="grow">{tg_title(tr, tg)}</span></button> }
+                    })}
+                    </div>
                 {catalog_more(state, tr, groups.len())}
-                <div class="kicker">{tr.private_call}</div>
-                {text_field(state, tr.dial_ph, &state.dial, false, Field::Dial)}
-                <button class="wide" onclick={fire(state, Action::DialPrivate)}>{tr.use_id}</button>
+                    <div class="kicker">{tr.private_call}</div>
+                    {text_field(state, tr.dial_ph, &state.dial, false, Field::Dial)}
+                    <button class="wide" onclick={fire(state, Action::DialPrivate)}>{tr.use_id}</button>
+                    <div class="results">
                 {for private_results(state, &q).into_iter().map(|(id, label)| html! {
-                    <button class="srv-row" key={id} onclick={fire(state, Action::SelectPrivate(id, label.clone()))}>
-                        <span class="grow">{label}</span><small>{id}</small>
-                    </button>
-                })}
-                <button class="wide" onclick={fire(state, Action::OpenDialog(Dialog::AddContact))}>{tr.add_contact}</button>
-                <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
+                        <button class="srv-row" key={id} onclick={fire(state, Action::SelectPrivate(id, label.clone()))}>
+                            <span class="grow">{label}</span><small>{id}</small>
+                        </button>
+                    })}
+                    </div>
+    <button class="wide" onclick={fire(state, Action::OpenDialog(Dialog::AddContact))}>{tr.add_contact}</button>
+                    <div class="actions"><button class="linkish" onclick={fire(state, Action::CloseDialog)}>{tr.close}</button></div>
+                </div>
             </div>
-        </div>
-    }
+        }
 }
 
 fn private_results(state: &State, query: &str) -> Vec<(u32, String)> {

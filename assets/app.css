@@ -390,3 +390,5 @@ svg { display: block; }
 .hoseline-add { margin-bottom: 10px; }
 .hoseline-add input { min-width: 0; flex: 1; }
 .dtmf-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding-top: 6px; }
+
+.results { display: contents; }

@@ -1636,7 +1636,8 @@ pub(crate) fn send_status(socket: &mut WebSocket<TcpStream>, state: &str, detail
 }
 
 pub(crate) fn send_json(socket: &mut WebSocket<TcpStream>, value: &serde_json::Value) {
-    if let Ok(text) = serde_json::to_string(value) {
+    let annotated = crate::dmr_directory::annotate(value);
+    if let Ok(text) = serde_json::to_string(annotated.as_ref().unwrap_or(value)) {
         let _ = socket.send(Message::Text(text));
     }
 }

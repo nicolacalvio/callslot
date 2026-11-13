@@ -102,7 +102,8 @@ def main():
     for master in json.loads(data["master"]):
         number = str(master["id"])
         if re.fullmatch(r"\d{4}", number) and number not in {"2222", "2081"}:
-            add("odtp", number, f"BM {number} · {master['country']}", master["address"], 54006, number)
+            add("odtp", number, f"BM {number} · {master['country']}",
+                f"{number}.master.brandmeister.network", 54006, number)
 
     lines = []
     ids = set()

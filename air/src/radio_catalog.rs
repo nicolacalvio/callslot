@@ -23,7 +23,7 @@ pub fn entries() -> impl Iterator<Item = Entry<'static>> {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
 pub fn allows(protocol: &str, host: &str, port: u16, target: &str) -> bool {
     entries().any(|entry| {
         entry.protocol == protocol
@@ -33,6 +33,35 @@ pub fn allows(protocol: &str, host: &str, port: u16, target: &str) -> bool {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allows_only_listed_endpoint_and_target() {
+        assert!(super::allows(
+            "fcs",
+            "fcs001.xreflector.net",
+            62500,
+            "FCS00105"
+        ));
+        assert!(super::allows("ref", "104.237.157.7", 20001, "REF001"));
+        assert!(super::allows(
+            "odtp",
+            "2621.master.brandmeister.network",
+            54006,
+            "2621"
+        ));
+        assert!(!super::allows(
+            "fcs",
+            "fcs001.xreflector.net",
+            62500,
+            "FCS00299"
+        ));
+        assert!(!super::allows("ref", "104.237.157.7", 20001, "REF002"));
+        assert!(!super::allows("ysf", "127.0.0.1", 42000, ""));
+    }
+}
+
+#[allow(dead_code)]
 pub fn talkgroups() -> impl Iterator<Item = (u32, &'static str)> {
     DATA.lines().filter_map(|line| {
         let mut fields = line.splitn(3, '\t');

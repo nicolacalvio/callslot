@@ -173,6 +173,10 @@ impl Wire {
         self.target_base_matches(call) && call.get(7) == Some(&self.module())
     }
 
+    fn control_terminator(&self, byte: u8) -> bool {
+        byte == 0 || (self.flavor == Flavor::Dcs && byte == b'\n')
+    }
+
     fn control(&self, packet: &[u8]) -> Option<Control> {
         if self.flavor == Flavor::Ref {
             return match packet {
@@ -190,20 +194,26 @@ impl Wire {
             b"DISCONNECTED" | b"          \0" if self.flavor == Flavor::Xrf => {
                 Some(Control::Closed)
             }
-            [call @ .., local, remote, b'A', b'C', b'K', 0]
-                if call == self.callsign && *local == self.module() && *remote == self.module() =>
+            [call @ .., local, remote, b'A', b'C', b'K', end]
+                if call == self.callsign
+                    && *local == self.module()
+                    && *remote == self.module()
+                    && self.control_terminator(*end) =>
             {
                 Some(Control::Accepted { writable: true })
             }
-            [call @ .., local, remote, b'N', b'A', b'K', 0]
+            [call @ .., local, remote, b'N', b'A', b'K', end]
                 if call == self.callsign
                     && *local == self.module()
-                    && [self.module(), b' '].contains(remote) =>
+                    && [self.module(), b' '].contains(remote)
+                    && self.control_terminator(*end) =>
             {
                 Some(Control::Rejected)
             }
-            [call @ .., 0]
-                if call.len() == 8 && (self.target_base_matches(call) || call == self.callsign) =>
+            [call @ .., end]
+                if call.len() == 8
+                    && self.control_terminator(*end)
+                    && (self.target_base_matches(call) || call == self.callsign) =>
             {
                 Some(Control::Keepalive)
             }
@@ -548,8 +558,11 @@ impl Link {
                     }
                     self.last_reply = Some(now);
                 }
-                Some(Control::Keepalive) if self.is_online() => {
-                    self.last_reply = Some(now);
+                Some(Control::Keepalive) => {
+                    if self.is_online() {
+                        self.last_reply = Some(now);
+                    }
+                    // Some DCS reflectors require this reply before sending the link ACK.
                     if self.wire.flavor == Flavor::Dcs && size == 22 {
                         if self.udp.send(&self.wire.keepalive()).is_err() {
                             return Some("network");
@@ -794,6 +807,9 @@ mod tests {
         assert!(wire.control(b"DCS478 A N0CALL AA\n\0  ") == Some(Control::Keepalive));
         assert!(wire.control(b"DCS478 B N0CALL AA\n\0  ").is_none());
         assert!(wire.control(b"N0CALL  A NAK\0") == Some(Control::Rejected));
+        assert!(wire.control(b"N0CALL  A NAK\n") == Some(Control::Rejected));
+        assert!(wire.control(b"DCS478  \n") == Some(Control::Keepalive));
+        assert!(wire.control(b"N0CALL  ABACK\n").is_none());
         let voice = wire.voice([0x12, 0x34], 0x010203, ambe, false);
         assert_eq!(voice.len(), 100);
         assert_eq!(
@@ -807,7 +823,12 @@ mod tests {
 
     #[test]
     fn loopback_login_pcm_and_unlink_for_all_flavors() {
-        for flavor in ["ref", "xrf", "dcs"] {
+        for (flavor, dcs_challenge) in [
+            ("ref", false),
+            ("xrf", false),
+            ("dcs", false),
+            ("dcs", true),
+        ] {
             let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             let wire = Wire::new("N0CALL", "URF478", b'A', flavor).unwrap();
@@ -833,8 +854,19 @@ mod tests {
                 assert_eq!(&packet[..size], link.wire.login());
                 assert!(!link.is_online());
             }
-            peer.send_to(if flavor == "ref" { REF_ACK } else { MODULE_ACK }, addr)
-                .unwrap();
+            if dcs_challenge {
+                peer.send_to(b"DCS478 A N0CALL AA\n\0  ", addr).unwrap();
+                assert_eq!(link.poll_at(&mut server, start), None);
+                assert!(!link.is_online());
+                let size = peer.recv(&mut packet).unwrap();
+                assert_eq!(&packet[..size], link.wire.keepalive());
+            }
+            let ack = match (flavor, dcs_challenge) {
+                ("ref", _) => REF_ACK,
+                (_, true) => b"N0CALL  AAACK\n",
+                _ => MODULE_ACK,
+            };
+            peer.send_to(ack, addr).unwrap();
             assert_eq!(link.poll_at(&mut server, start), None);
             assert!(link.is_online());
             assert_eq!(

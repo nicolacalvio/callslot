@@ -203,8 +203,17 @@ main {
 .radio-tools { display: grid; gap: 8px; }
 .radio-tools > .row { flex-wrap: wrap; }
 .radio-tools > .row > button { flex: 1 1 105px; min-width: 0; }
+.scan-status { margin: 0; color: var(--muted); font-size: 13px; }
 .radio-home .section-label, .radio-home .log { margin: 0; }
 .radio-home .log { max-height: 190px; }
+.log-switch { gap: 8px; }
+.log-switch button { min-height: 44px; }
+.logbook, .qso-list li { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.logbook p { margin: 0; }
+.logbook .wide { min-height: 44px; }
+.qso-list { display: grid; gap: 12px; margin: 0; padding: 0; max-height: 250px; overflow-y: auto; list-style: none; }
+.qso-list li { border-top: 1px solid var(--line); padding-block: 10px 2px; }
+.qso-actions { flex-wrap: wrap; }
 .profile-flow { display: grid; gap: 14px; }
 .profile-flow .top { margin: 0; }
 .profile-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 0; margin: 0; list-style: none; }
@@ -360,8 +369,10 @@ main {
   border: 1px solid #2c3850;
 }
 .check { margin-inline-start: auto; color: var(--mint); }
-.star { border: 0; background: transparent; color: var(--muted); font-size: 18px; }
-.star.on { color: #f0c14a; }
+.star { flex: none; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 22px; }
+.star.on { color: #c18400; }
+.tg-row > .srv-row { min-height: 44px; border: 0; padding-block: 4px; }
+.tg-row { padding-block: 0; }
 .tg-row, .srv-row {
   width: 100%; display: flex; gap: 8px; align-items: center;
   background: transparent; border: 0; border-top: 1px solid var(--line);

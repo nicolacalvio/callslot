@@ -24,6 +24,12 @@ extern "C" {
     #[wasm_bindgen(js_namespace = window, js_name = callslotCopy)]
     fn callslot_copy(text: &str);
 
+    #[wasm_bindgen(js_namespace = window, js_name = callslotCanShareQso)]
+    pub fn can_share_qso() -> bool;
+
+    #[wasm_bindgen(js_namespace = window, js_name = callslotExportQso)]
+    pub fn export_qso(text: &str, share: bool) -> js_sys::Promise;
+
     #[wasm_bindgen(js_namespace = window, js_name = callslotMic)]
     fn callslot_mic() -> js_sys::Promise;
 

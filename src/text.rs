@@ -389,6 +389,42 @@ impl Lang {
     }
 }
 
+pub struct LogbookText {
+    pub start: &'static str,
+    pub finish: &'static str,
+    pub waiting: &'static str,
+    pub empty: &'static str,
+    pub no_contacts: &'static str,
+    pub share: &'static str,
+    pub copy_failed: &'static str,
+    pub share_failed: &'static str,
+}
+
+pub fn logbook(lang: Lang) -> &'static LogbookText {
+    match lang {
+        Lang::It => &LogbookText {
+            start: "Inizia QSO",
+            finish: "Fine QSO",
+            waiting: "Premi il PTT per iniziare.",
+            empty: "Nessun QSO salvato.",
+            no_contacts: "Nessun nominativo ricevuto.",
+            share: "Condividi",
+            copy_failed: "Copia negli appunti non riuscita.",
+            share_failed: "Condivisione non riuscita. Puoi usare Copia.",
+        },
+        _ => &LogbookText {
+            start: "Start QSO",
+            finish: "End QSO",
+            waiting: "Press PTT to begin.",
+            empty: "No saved QSOs.",
+            no_contacts: "No callsigns received.",
+            share: "Share",
+            copy_failed: "Could not copy to the clipboard.",
+            share_failed: "Could not share. You can use Copy.",
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

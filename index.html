@@ -86,6 +86,18 @@
       window.callslotCopy = function (text) {
         if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {});
       };
+      window.callslotCanShareQso = function () {
+        return typeof navigator.share === "function";
+      };
+      window.callslotExportQso = async function (text, share) {
+        try {
+          if (share) await navigator.share({ text: text });
+          else await navigator.clipboard.writeText(text);
+          return "ok";
+        } catch (error) {
+          return share && error.name === "AbortError" ? "cancelled" : "failed";
+        }
+      };
       window.callslotFetch = async function (url) {
         try {
           var response = await fetch(url);

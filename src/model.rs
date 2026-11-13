@@ -139,6 +139,7 @@ pub enum Dialog {
 
 #[derive(Clone, PartialEq)]
 pub enum Note {
+    QsoExportFailed(bool),
     Busy,
     NeedProfile,
     NeedTg,
@@ -167,6 +168,7 @@ pub enum Note {
     AprsDown,
     AprsInbox(String),
     ScanNeed,
+    ScanConnect,
     ScanLive,
     BurstFail,
 }
@@ -339,11 +341,74 @@ pub struct Store {
     pub directory: Vec<Dmrid>,
     pub target: Option<Target>,
     pub log: Vec<LogRow>,
+    #[serde(default)]
+    pub logbook: Vec<Qso>,
     pub syslog: Vec<SysRow>,
     pub columns: Columns,
     pub settings: Settings,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Qso {
+    pub started_ms: f64,
+    pub proto: Proto,
+    pub station: String,
+    pub target: String,
+    #[serde(default)]
+    group: Option<u32>,
+    pub contacts: Vec<QsoContact>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct QsoContact {
+    id: u32,
+    pub callsign: String,
+}
+
+impl Qso {
+    fn add_contact(&mut self, id: u32, callsign: &str) -> bool {
+        if id != 0 && self.contacts.iter().any(|contact| contact.id == id) {
+            return self.resolve_contact(id, callsign);
+        }
+        if self
+            .contacts
+            .iter()
+            .any(|contact| contact.callsign.eq_ignore_ascii_case(callsign))
+        {
+            return false;
+        }
+        self.contacts.push(QsoContact {
+            id,
+            callsign: callsign.into(),
+        });
+        true
+    }
+
+    fn resolve_contact(&mut self, id: u32, callsign: &str) -> bool {
+        let numeric = id.to_string();
+        let Some(index) = self
+            .contacts
+            .iter()
+            .position(|contact| contact.id == id && contact.callsign == numeric)
+        else {
+            return false;
+        };
+        if callsign.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        if self
+            .contacts
+            .iter()
+            .any(|contact| contact.callsign.eq_ignore_ascii_case(callsign))
+        {
+            self.contacts.remove(index);
+        } else {
+            self.contacts[index].callsign = callsign.into();
+        }
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -455,11 +520,17 @@ pub struct State {
     pub aprs_to: String,
     pub aprs_text: String,
     pub car_dim: bool,
+    pub show_logbook: bool,
+    pub qso_armed: bool,
+    pub active_qso: Option<Qso>,
 }
 
 #[derive(Clone)]
 pub enum Action {
     Tick,
+    ShowLogbook(bool),
+    ArmQso,
+    FinishQso,
     ClearNotice,
     Goto(Screen),
     Back,
@@ -715,6 +786,7 @@ impl Store {
             directory: Vec::new(),
             target: None,
             log: Vec::new(),
+            logbook: Vec::new(),
             syslog: Vec::new(),
             columns: Columns {
                 time: true,
@@ -817,6 +889,9 @@ impl State {
             aprs_to: String::new(),
             aprs_text: String::new(),
             car_dim: false,
+            show_logbook: false,
+            qso_armed: false,
+            active_qso: None,
         }
     }
 
@@ -1038,6 +1113,25 @@ impl State {
     fn handle(&mut self, action: Action) -> bool {
         match action {
             Action::Tick => self.tick(),
+            Action::ShowLogbook(show) => {
+                self.show_logbook = show;
+                false
+            }
+            Action::ArmQso => {
+                if self.active_qso.is_none() {
+                    self.qso_armed = true;
+                }
+                false
+            }
+            Action::FinishQso => {
+                self.qso_armed = false;
+                if let Some(qso) = self.active_qso.take() {
+                    self.store.logbook.push(qso);
+                    true
+                } else {
+                    false
+                }
+            }
             Action::ClearNotice => {
                 self.notice = None;
                 false
@@ -1857,6 +1951,15 @@ impl State {
                 let dst = value.get("dst").and_then(|item| item.as_u64()).unwrap_or(0) as u32;
                 self.hear(src, dst, value["callsign"].as_str().unwrap_or_default())
             }
+            Some("tune") if self.air.scanning && self.air.odtp => {
+                if value["ok"].as_bool() == Some(false)
+                    && value["dst"].as_u64() == self.air.scan_tg.map(u64::from)
+                {
+                    self.stop_scan_user();
+                    self.notice = Some(Note::Busy);
+                }
+                false
+            }
             Some("caller") if self.air.live => {
                 let Some(src) = value["src"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
                     return false;
@@ -1868,6 +1971,12 @@ impl State {
                 };
                 let numeric = src.to_string();
                 let mut changed = false;
+                if let Some(qso) = self.active_qso.as_mut() {
+                    changed |= qso.resolve_contact(src, &callsign);
+                }
+                for qso in &mut self.store.logbook {
+                    changed |= qso.resolve_contact(src, &callsign);
+                }
                 for row in &mut self.store.log {
                     if !row.mine && row.callsign == numeric {
                         row.callsign.clone_from(&callsign);
@@ -2073,6 +2182,20 @@ impl State {
         };
         if let Some(call) = &network_call {
             callsign = call.clone();
+        }
+        let proto = self.active_proto();
+        let station = self.active().map(|profile| profile.callsign.clone());
+        if let Some(qso) = self.active_qso.as_mut().filter(|qso| {
+            qso.proto == proto
+                && station.as_deref() == Some(qso.station.as_str())
+                && qso.group.is_none_or(|group| group == dst)
+        }) {
+            if (src != 0 || network_call.is_some())
+                && !qso.station.eq_ignore_ascii_case(&callsign)
+                && !callsign.eq_ignore_ascii_case("Parrot")
+            {
+                qso.add_contact(src, &callsign);
+            }
         }
         let country = self.country(src);
         if let Some(heard) = self.air.rx.as_mut() {
@@ -2367,53 +2490,72 @@ impl State {
     }
 
     fn start_scan(&mut self) -> bool {
-        if !self.air.live
-            || self.air.odtp
-            || !self.active_proto().is_dmr()
-            || self.air.tx_started.is_some()
-            || self.air.rx.is_some()
-        {
-            self.notice = Some(Note::ScanLive);
+        if !self.air.live || !self.active_proto().is_dmr() {
+            self.notice = Some(Note::ScanConnect);
             return false;
         }
-        if !self
-            .store
-            .favourites
-            .iter()
-            .any(|&id| self.tg(id).is_some())
-        {
-            self.notice = Some(Note::ScanNeed);
+        if self.sms_pending || self.air.tx_started.is_some() || self.air.rx.is_some() {
+            self.notice = Some(if self.air.odtp {
+                Note::Busy
+            } else {
+                Note::ScanLive
+            });
             return false;
         }
+        self.notice = None;
         self.air.scan_index = 0;
-        self.air.scanning = true;
         self.scan_step(self.clock());
         false
     }
 
     fn scan_step(&mut self, now: f64) {
-        let groups: Vec<u32> = self
+        let net = self
+            .active()
+            .and_then(|profile| self.server(profile.server_id))
+            .map(|server| server.net);
+        let mut groups = Vec::new();
+        for number in self
             .store
             .favourites
             .iter()
             .filter_map(|&id| self.tg(id).map(|tg| tg.number))
-            .collect();
+        {
+            if (1..=0xFF_FFFF).contains(&number)
+                && number != 4000
+                && !net.is_some_and(|net| is_parrot(net, number))
+                && !groups.contains(&number)
+            {
+                groups.push(number);
+            }
+        }
         if groups.is_empty() {
             self.stop_scan_user();
+            self.notice = Some(Note::ScanNeed);
             return;
         }
+        self.air.scanning = true;
         let number = groups[self.air.scan_index % groups.len()];
         self.air.scan_index = (self.air.scan_index + 1) % groups.len();
-        self.air.scan_tg = Some(number);
         self.air.scan_at = now + 5000.0;
-        glue::air_control(serde_json::json!({"op":"scan","dst":number}));
+        if self.air.scan_tg != Some(number) {
+            self.air.scan_tg = Some(number);
+            if self.air.odtp {
+                glue::air_tune(number, false);
+            } else {
+                glue::air_control(serde_json::json!({"op":"scan","dst":number}));
+            }
+        }
     }
 
     fn stop_scan_user(&mut self) {
         if self.air.scanning {
             self.air.scanning = false;
             self.air.scan_tg = None;
-            glue::air_control(serde_json::json!({"op":"scan","dst":0}));
+            if self.air.odtp {
+                self.retune();
+            } else {
+                glue::air_control(serde_json::json!({"op":"scan","dst":0}));
+            }
         }
     }
 
@@ -2675,6 +2817,25 @@ impl State {
         self.stop_scan_user();
         self.end_rx();
         let now = self.clock();
+        if self.qso_armed && self.air.live {
+            if let Some(profile) = self.active() {
+                let target = self.store.target.as_ref();
+                let proto = self.active_proto();
+                self.active_qso = Some(Qso {
+                    started_ms: now_ms(),
+                    proto,
+                    station: profile.callsign.clone(),
+                    target: target
+                        .map(|target| target.label.clone())
+                        .unwrap_or_default(),
+                    group: target
+                        .filter(|target| proto.is_dmr() && target.kind == TargetKind::Group)
+                        .map(|target| target.number),
+                    contacts: Vec::new(),
+                });
+                self.qso_armed = false;
+            }
+        }
         self.air.tx_started = Some(now);
         self.air.meter = 18;
         if self.air.live {
@@ -2984,6 +3145,19 @@ pub fn fmt_clock(ms: f64) -> String {
         date.get_hours(),
         date.get_minutes(),
         date.get_seconds()
+    )
+}
+
+pub fn fmt_utc(ms: f64) -> String {
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        date.get_utc_full_year(),
+        date.get_utc_month() + 1,
+        date.get_utc_date(),
+        date.get_utc_hours(),
+        date.get_utc_minutes(),
+        date.get_utc_seconds()
     )
 }
 

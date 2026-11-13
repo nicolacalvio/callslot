@@ -123,10 +123,10 @@ fn toast(state: &State, tr: &T) -> Html {
     let Some(note) = &state.notice else {
         return html! {};
     };
-    html! { <div class="toast">{note_text(tr, note)}</div> }
+    html! { <div class="toast" role="status">{note_text(tr, state.store.settings.language(), note)}</div> }
 }
 
-fn note_text(tr: &T, note: &Note) -> String {
+fn note_text(tr: &T, lang: text::Lang, note: &Note) -> String {
     match note {
         Note::Busy => tr.channel_busy.into(),
         Note::NeedProfile => tr.need_profile.into(),
@@ -170,7 +170,17 @@ fn note_text(tr: &T, note: &Note) -> String {
         Note::AprsOffline | Note::AprsDown => tr.aprs_offline.into(),
         Note::AprsSent => tr.aprs_sent.into(),
         Note::AprsInbox(from) => format!("APRS · {from}"),
+        Note::QsoExportFailed(share) => {
+            let book = text::logbook(lang);
+            if *share {
+                book.share_failed
+            } else {
+                book.copy_failed
+            }
+            .into()
+        }
         Note::ScanNeed => tr.scan_need.into(),
+        Note::ScanConnect => format!("{} · DMR", tr.connect),
         Note::ScanLive => tr.scan_live.into(),
         Note::BurstFail => tr.burst_fail.into(),
     }
@@ -279,13 +289,18 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
             }
             <div class="row">
                 if state.active_proto().is_dmr() {
-                <button class="wide" onclick={fire(state, if state.air.scanning { Action::StopScan } else { Action::StartScan })}>
-                    {if state.air.scanning { format!("{} · TG {}", tr.stop_scan, state.air.scan_tg.unwrap_or_default()) } else { tr.scan.into() }}
+                <button class={if state.air.scanning { "wide primary" } else { "wide" }} onclick={fire(state, if state.air.scanning { Action::StopScan } else { Action::StartScan })}>
+                    {if state.air.scanning { tr.stop_scan } else { tr.scan }}
                 </button>
                 <button class="wide" disabled={tx.is_some()} onclick={fire(state, Action::Goto(Screen::Monitor))}>{"Hoseline"}</button>
                 }
                 <button class="wide" onclick={fire(state, Action::Goto(Screen::Car))}>{tr.car_mode}</button>
             </div>
+            if let Some(tg) = state.air.scan_tg {
+                <p class="scan-status" role="status">
+                    {format!("{} · TG {tg}", if state.air.rx.is_some() { tr.receiving } else { tr.scan })}
+                </p>
+            }
             if state.air.live && state.active_proto() == Proto::Iax2 {
                 <details class="card">
                     <summary>{"DTMF"}</summary>
@@ -299,18 +314,128 @@ fn radio(state: &UseReducerHandle<State>, tr: &T, log_node: NodeRef) -> Html {
                 </details>
             }
             </div>
-            <div class="section-label">
-                <span>{tr.activity}</span>
-                <span class="tools">
-                    <button class="mini" aria-label={tr.columns} onclick={fire(state, Action::OpenDialog(Dialog::Columns))}>{icon_cols()}</button>
-                    <button class="mini" aria-label={tr.clear} onclick={fire(state, Action::ClearLog)}>{icon_trash()}</button>
-                </span>
+            <div class="connection-chips log-switch">
+                <button class="connection-chip" aria-pressed={(!state.show_logbook).to_string()}
+                    onclick={fire(state, Action::ShowLogbook(false))}>{tr.activity}</button>
+                <button class="connection-chip" aria-pressed={state.show_logbook.to_string()}
+                    onclick={fire(state, Action::ShowLogbook(true))}>{"Logbook"}</button>
             </div>
-            <div class="card log" ref={log_node}>
-                {log_table(state, tr)}
-            </div>
+            if state.show_logbook {
+                {logbook(state, tr)}
+            } else {
+                <div class="section-label">
+                    <span class="tools">
+                        <button class="mini" aria-label={tr.columns} onclick={fire(state, Action::OpenDialog(Dialog::Columns))}>{icon_cols()}</button>
+                        <button class="mini" aria-label={tr.clear} onclick={fire(state, Action::ClearLog)}>{icon_trash()}</button>
+                    </span>
+                </div>
+                <div class="card log" ref={log_node}>
+                    {log_table(state, tr)}
+                </div>
+            }
         </div>
     }
+}
+
+fn logbook(state: &UseReducerHandle<State>, tr: &T) -> Html {
+    let book = text::logbook(state.store.settings.language());
+    let can_share = glue::can_share_qso();
+    html! {
+        <section class="card logbook" aria-label="Logbook">
+            if let Some(qso) = &state.active_qso {
+                <div class="qso-current" role="status">{qso_details(qso, book)}</div>
+                <button class="wide primary" onclick={fire(state, Action::FinishQso)}>{book.finish}</button>
+            } else if state.qso_armed {
+                <p class="help" role="status">{if state.air.live { book.waiting } else { tr.connect }}</p>
+                <button class="wide" onclick={fire(state, Action::FinishQso)}>{tr.cancel}</button>
+            } else {
+                <button class="wide primary" onclick={fire(state, Action::ArmQso)}>{book.start}</button>
+            }
+            if state.store.logbook.is_empty() && state.active_qso.is_none() {
+                <p class="help">{book.empty}</p>
+            }
+            if !state.store.logbook.is_empty() {
+                <ul class="qso-list">
+                    {for state.store.logbook.iter().rev().map(|qso| {
+                        let text = qso_export_text(qso, book);
+                        html! {
+                            <li>
+                                {qso_details(qso, book)}
+                                <div class="row qso-actions">
+                                    if can_share {
+                                        <button class="wide" onclick={qso_export(state, text.clone(), true)}>{book.share}</button>
+                                    }
+                                    <button class="wide" onclick={qso_export(state, text, false)}>{tr.copy}</button>
+                                </div>
+                            </li>
+                        }
+                    })}
+                </ul>
+            }
+        </section>
+    }
+}
+
+fn qso_details(qso: &Qso, book: &text::LogbookText) -> Html {
+    html! {
+        <>
+            <strong>{fmt_utc(qso.started_ms)}</strong>
+            <div>{qso_route(qso)}</div>
+            <div>{qso_contacts(qso, book)}</div>
+        </>
+    }
+}
+
+fn qso_route(qso: &Qso) -> String {
+    [
+        qso.station.as_str(),
+        connection_label(qso.proto),
+        &qso.target,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn qso_contacts(qso: &Qso, book: &text::LogbookText) -> String {
+    if qso.contacts.is_empty() {
+        book.no_contacts.into()
+    } else {
+        qso.contacts
+            .iter()
+            .map(|contact| contact.callsign.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn qso_export_text(qso: &Qso, book: &text::LogbookText) -> String {
+    format!(
+        "QSO · {}\n{}\n{}",
+        fmt_utc(qso.started_ms),
+        qso_route(qso),
+        qso_contacts(qso, book)
+    )
+}
+
+fn qso_export(state: &UseReducerHandle<State>, text: String, share: bool) -> Callback<MouseEvent> {
+    let dispatch = state.dispatcher();
+    Callback::from(move |_| {
+        let promise = glue::export_qso(&text, share);
+        let dispatch = dispatch.clone();
+        spawn_local(async move {
+            let result = wasm_bindgen_futures::JsFuture::from(promise)
+                .await
+                .ok()
+                .and_then(|value| value.as_string());
+            match result.as_deref() {
+                Some("ok") if !share => dispatch.dispatch(Action::Notice(Note::Copied)),
+                Some("ok" | "cancelled") => {}
+                _ => dispatch.dispatch(Action::Notice(Note::QsoExportFailed(share))),
+            }
+        });
+    })
 }
 
 fn banner(
@@ -1136,10 +1261,10 @@ fn pick_tg(state: &UseReducerHandle<State>, tr: &T) -> Html {
             </div>
             if !state.store.favourites.is_empty() {
                 <div class="kicker">{tr.favourites}</div>
-                {tg_rows(state, tr, &rows, true)}
+                {tg_rows(state, tr, rows.iter().filter(|tg| state.store.favourites.contains(&tg.id)))}
             }
             <div class="kicker">{tr.all_list}</div>
-            {tg_rows(state, tr, &rows[..rows.len().min(state.catalog_limit)], false)}
+            {tg_rows(state, tr, rows.iter().take(state.catalog_limit))}
             {catalog_more(state, tr, rows.len())}
         </>
     }
@@ -1155,18 +1280,27 @@ fn add_custom(state: &UseReducerHandle<State>) -> Callback<MouseEvent> {
     })
 }
 
-fn tg_rows(state: &UseReducerHandle<State>, tr: &T, rows: &[Talkgroup], fav_only: bool) -> Html {
+fn tg_rows<'a>(
+    state: &UseReducerHandle<State>,
+    tr: &T,
+    rows: impl Iterator<Item = &'a Talkgroup>,
+) -> Html {
+    let live = state.pick_live || matches!(state.dialog, Some(Dialog::Target));
     html! {
         <>
-            {for rows.iter().filter(|tg| !fav_only || state.store.favourites.contains(&tg.id)).map(|tg| {
+            {for rows.map(|tg| {
                 let id = tg.id;
                 let fav = state.store.favourites.contains(&id);
+                let title = tg_title(tr, tg);
                 let d = state.dispatcher();
-                let star = state.dispatcher();
-                let live = state.pick_live || matches!(state.dialog, Some(Dialog::Target));
                 html! {
                     <div class="tg-row" key={id}>
-                        <button class={if fav { "star on" } else { "star" }} onclick={Callback::from(move |_| star.dispatch(Action::ToggleFav(id)))}>{"★"}</button>
+                        <button class={if fav { "star on" } else { "star" }}
+                            aria-label={format!("{} · {title}", tr.favourites)}
+                            aria-pressed={fav.to_string()}
+                            onclick={fire(state, Action::ToggleFav(id))}>
+                            {if fav { "★" } else { "☆" }}
+                        </button>
                         <button class="srv-row" onclick={Callback::from(move |_| {
                             if live {
                                 d.dispatch(Action::SelectLiveTg(id));
@@ -1174,7 +1308,7 @@ fn tg_rows(state: &UseReducerHandle<State>, tr: &T, rows: &[Talkgroup], fav_only
                                 d.dispatch(Action::DraftTg(Some(id)));
                             }
                         })}>
-                            <span class="grow"><b>{tg_title(tr, tg)}</b></span>
+                            <span class="grow"><b>{title}</b></span>
                             <span class={net_class(tg.net)}>{net_label(tg.net)}</span>
                         </button>
                     </div>
@@ -1824,13 +1958,13 @@ fn target_dialog(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 <div class="sheet">
                     <h2>{tr.talkgroup}</h2>
                     {text_field(state, tr.search_ph, &state.query, true, Field::Query)}
+                    if groups.iter().any(|tg| state.store.favourites.contains(&tg.id)) {
+                        <div class="kicker">{tr.favourites}</div>
+                        {tg_rows(state, tr, groups.iter().filter(|tg| state.store.favourites.contains(&tg.id)))}
+                    }
                     <div class="kicker">{tr.group_call}</div>
                     <div class="results">
-                {for groups.iter().take(state.catalog_limit).map(|tg| {
-                        let id = tg.id;
-                        let d = state.dispatcher();
-                        html! { <button class="srv-row" onclick={Callback::from(move |_| d.dispatch(Action::SelectLiveTg(id)))}><span class="grow">{tg_title(tr, tg)}</span></button> }
-                    })}
+                        {tg_rows(state, tr, groups.iter().take(state.catalog_limit))}
                     </div>
                 {catalog_more(state, tr, groups.len())}
                     <div class="kicker">{tr.private_call}</div>

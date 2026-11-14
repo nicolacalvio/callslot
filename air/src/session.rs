@@ -20,7 +20,6 @@ use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -142,11 +141,9 @@ pub fn serve() -> Result<(), String> {
     let listener =
         TcpListener::bind(&bind).map_err(|err| format!("ws://{bind} is not available: {err}"))?;
     println!("Callslot bridge listening on ws://{bind}");
-    let active = Arc::new(AtomicUsize::new(0));
     let qso = Arc::new(qso_map::Directory::default());
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let active = Arc::clone(&active);
         let usage_log = usage_log.clone();
         let qso = qso.clone();
         thread::spawn(move || {
@@ -155,40 +152,10 @@ pub fn serve() -> Result<(), String> {
             };
             let _ = socket.get_ref().set_read_timeout(Some(SOCKET_POLL));
             let _ = socket.get_ref().set_nodelay(true);
-            if !acquire_session(&active) {
-                send_status(&mut socket, "fail", "busy");
-                return;
-            }
-            let _release = SessionRelease(active);
             talk(&mut socket, usage_log.as_deref(), qso.join());
         });
     }
     Ok(())
-}
-
-const SESSION_LIMIT: usize = 8;
-
-fn acquire_session(active: &AtomicUsize) -> bool {
-    loop {
-        let current = active.load(Ordering::Relaxed);
-        if current >= SESSION_LIMIT {
-            return false;
-        }
-        if active
-            .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            return true;
-        }
-    }
-}
-
-struct SessionRelease(Arc<AtomicUsize>);
-
-impl Drop for SessionRelease {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>, mut qso: qso_map::Member) {

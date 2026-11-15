@@ -182,6 +182,8 @@
     (function () {
       var air = {
         ws: null,
+        codec: null,
+        discardCodecOffer: null,
         generation: 0,
         settle: null,
         ptt: false,
@@ -199,6 +201,56 @@
         playFrac: 0,
         playNode: null
       };
+      var ambeFormat = "dmr-ambe-v1";
+      var ambeModule;
+      function loadAmbe() {
+        if (!ambeModule) {
+          ambeModule = import(new URL("dmr-vocoder.js", document.baseURI).href)
+            .then(function (module) { return module.default(); })
+            .catch(function () { ambeModule = null; return null; });
+        }
+        return ambeModule;
+      }
+      function createAmbe(module) {
+        var tx = module._cs_vocoder_new();
+        var rx = module._cs_vocoder_new();
+        var pcm = module._malloc(320);
+        var word = module._malloc(9);
+        function close() {
+          if (tx) module._cs_vocoder_free(tx);
+          if (rx) module._cs_vocoder_free(rx);
+          module._free(pcm);
+          module._free(word);
+        }
+        if (!tx || !rx || !pcm || !word) { close(); return null; }
+        return {
+          close: close,
+          resetTx: function () { module._cs_vocoder_reset(tx); },
+          encode: function (frame) {
+            var samples = module.HEAP16.subarray(pcm / 2, pcm / 2 + 160);
+            samples.fill(0);
+            samples.set(frame);
+            if (module._cs_encode(tx, pcm, word) < 0) return null;
+            return module.HEAPU8.slice(word, word + 9);
+          },
+          decode: function (buffer) {
+            if (buffer.byteLength !== 27) return;
+            var bytes = new Uint8Array(buffer);
+            for (var offset = 0; offset < bytes.length; offset += 9) {
+              module.HEAPU8.set(bytes.subarray(offset, offset + 9), word);
+              if (module._cs_decode(rx, word, pcm) < 0) continue;
+              var samples = module.HEAP16.subarray(pcm / 2, pcm / 2 + 160);
+              for (var i = 0; i < samples.length; i++) air.play.push(samples[i] / 32768);
+            }
+          }
+        };
+      }
+      function releaseAmbe() {
+        if (air.discardCodecOffer) air.discardCodecOffer();
+        air.discardCodecOffer = null;
+        if (air.codec) air.codec.close();
+        air.codec = null;
+      }
       function emit(msg) {
         window.dispatchEvent(new CustomEvent("callslot-air", { detail: JSON.stringify(msg) }));
       }
@@ -308,6 +360,13 @@
         if (!air.ws || air.ws.readyState !== WebSocket.OPEN) return;
         while (air.pending.length >= 160 || (flush && air.pending.length)) {
           var frame = air.pending.splice(0, 160);
+          if (air.codec) {
+            var word = air.codec.encode(frame);
+            if (word) {
+              try { air.ws.send(word); } catch (err) { break; }
+            }
+            continue;
+          }
           var buffer = new ArrayBuffer(frame.length * 2);
           var view = new DataView(buffer);
           frame.forEach(function (sample, index) { view.setInt16(index * 2, sample, true); });
@@ -341,6 +400,9 @@
           try { air.ws.close(); } catch (e) {}
           air.ws = null;
         }
+        releaseAmbe();
+        air.play = [];
+        air.playFrac = 0;
         stopMic();
         air.ptt = false;
         return new Promise(function (resolve, reject) {
@@ -376,24 +438,56 @@
             if (ok) resolve("online");
             else reject(detail || "closed");
           }
-          ws.onopen = function () {
-            try { ws.send(json); } catch (e) { finish(false, "bridge"); }
+          var offered = null;
+          var dmr = cfg.proto === "homebrew" || cfg.proto === "odtp";
+          var codecReady = dmr ? loadAmbe() : Promise.resolve(null);
+          function discardOffer() {
+            if (offered) offered.close();
+            offered = null;
+            if (air.discardCodecOffer === discardOffer) air.discardCodecOffer = null;
+          }
+          air.discardCodecOffer = discardOffer;
+          ws.onopen = async function () {
+            var module = dmr ? await Promise.race([
+              codecReady,
+              new Promise(function (resolve) { setTimeout(resolve, 1500, null); })
+            ]) : null;
+            if (mine !== air.generation || settled || ws.readyState !== WebSocket.OPEN) return;
+            try {
+              if (module) {
+                try { offered = createAmbe(module); } catch (e) {}
+              }
+              if (offered) cfg.audio = ambeFormat;
+              ws.send(JSON.stringify(cfg));
+            } catch (e) {
+              discardOffer();
+              finish(false, "bridge");
+            }
           };
           ws.onerror = function () {
             if (!settled) finish(false, "bridge");
           };
           ws.onclose = function () {
+            discardOffer();
             if (mine !== air.generation) return;
+            releaseAmbe();
             emit({ op: "status", state: "closed", detail: "closed" });
             if (!settled) finish(false, "closed");
           };
           ws.onmessage = function (ev) {
             if (typeof ev.data !== "string") {
-              enqueue(ev.data);
+              if (air.codec) air.codec.decode(ev.data);
+              else enqueue(ev.data);
               return;
             }
             var msg;
             try { msg = JSON.parse(ev.data); } catch (e) { return; }
+            if (msg.op === "audio" && msg.format === ambeFormat && offered && !settled) {
+              air.codec = offered;
+              offered = null;
+              discardOffer();
+              return;
+            }
             emit(msg);
             if ((cfg.proto === "homebrew" || cfg.proto === "odtp") &&
                 msg.op === "rx" && msg.active && msg.src && !msg.callsign) {
@@ -403,13 +497,14 @@
                 }
               });
             }
-            if (msg.op === "status" && msg.state === "online") finish(true);
-            else if (msg.op === "status" && msg.state === "fail") finish(false, msg.detail || "fail");
+            if (msg.op === "status" && msg.state === "online") { discardOffer(); finish(true); }
+            else if (msg.op === "status" && msg.state === "fail") { discardOffer(); finish(false, msg.detail || "fail"); }
           };
         });
       };
       window.callslotAirClose = function () {
         air.generation += 1;
+        releaseAmbe();
         air.ptt = false;
         stopMic();
         air.play = [];
@@ -426,6 +521,7 @@
         }
       };
       window.callslotAirPtt = function (down) {
+        if (down && !air.ptt && air.codec) air.codec.resetTx();
         if (!down && air.ptt) sendMicFrames(true);
         air.ptt = !!down;
         if (air.ptt) startMic();

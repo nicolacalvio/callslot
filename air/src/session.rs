@@ -1,6 +1,7 @@
 //! One browser socket and one radio network session.
 
 use crate::aprs;
+use crate::browser_ambe::BrowserAmbe;
 use crate::dmr::{self, Call, Inbound, Tx};
 use crate::dmr_sms;
 use crate::dstar;
@@ -47,6 +48,7 @@ enum Wire {
 
 struct Open {
     wire: Wire,
+    browser_ambe: bool,
     host: String,
     port: u16,
     target: String,
@@ -93,7 +95,7 @@ struct Link {
     ending: bool,
     pcm: VecDeque<i16>,
     pending: Option<u8>,
-    ambe: VecDeque<u8>,
+    browser_ambe: Option<BrowserAmbe>,
     last_voice: Instant,
     last_ping: Instant,
     last_master: Instant,
@@ -199,6 +201,7 @@ fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>, mut qso
                         Wire::Iax2 => "iax2",
                         Wire::EchoLink => "echolink",
                     };
+                    let browser_ambe = open.browser_ambe;
                     match Live::connect(open) {
                         Ok(ready) => {
                             qso.identify(&ready.callsign, kind);
@@ -206,6 +209,14 @@ fn talk(socket: &mut WebSocket<TcpStream>, usage_log: Option<&UsageLog>, mut qso
                                 "session {kind} {} -> {}:{}",
                                 ready.dmr_id, ready.host, ready.port
                             );
+                            if browser_ambe {
+                                send_json(
+                                    socket,
+                                    &serde_json::json!({
+                                        "op": "audio", "format": crate::browser_ambe::FORMAT
+                                    }),
+                                );
+                            }
                             send_status(socket, "connecting", "");
                             live = Some(ready);
                         }
@@ -319,6 +330,7 @@ impl Live {
                         password: open.password.clone(),
                         dst: open.dst,
                         private_call: open.private_call,
+                        browser_ambe: open.browser_ambe,
                     })?,
                     codec,
                 )
@@ -602,7 +614,7 @@ impl Link {
             ending: false,
             pcm: VecDeque::new(),
             pending: None,
-            ambe: VecDeque::new(),
+            browser_ambe: open.browser_ambe.then(BrowserAmbe::default),
             last_voice: now,
             last_ping: now,
             last_master: now,
@@ -831,6 +843,10 @@ impl Link {
                     src,
                     last: Instant::now(),
                 });
+                if self.browser_ambe.is_some() {
+                    let _ = socket.send(Message::Binary(ambe.to_vec()));
+                    return;
+                }
                 let mut pcm = Vec::with_capacity(960);
                 for index in 0..3 {
                     let mut word = [0u8; 9];
@@ -887,7 +903,9 @@ impl Link {
             self.keyed = true;
             self.pcm.clear();
             self.pending = None;
-            self.ambe.clear();
+            if let Some(queue) = &mut self.browser_ambe {
+                queue.clear();
+            }
             self.tx = Tx::default();
             self.voice_open = false;
         } else if self.keyed {
@@ -897,6 +915,10 @@ impl Link {
 
     fn push_pcm(&mut self, bytes: &[u8]) {
         if !self.keyed || self.ending {
+            return;
+        }
+        if let Some(queue) = &mut self.browser_ambe {
+            queue.push(bytes);
             return;
         }
         let mut rest = bytes;
@@ -924,13 +946,21 @@ impl Link {
         if !self.keyed {
             return;
         }
+        let empty = self
+            .browser_ambe
+            .as_ref()
+            .map_or(self.pcm.is_empty(), BrowserAmbe::is_empty);
         if !self.voice_open {
-            if self.ending && self.pcm.is_empty() {
+            if self.ending && empty {
                 self.keyed = false;
                 self.ending = false;
                 return;
             }
-            if !self.ending && self.pcm.len() < TX_PREFILL {
+            let ready = self
+                .browser_ambe
+                .as_ref()
+                .map_or(self.pcm.len() >= TX_PREFILL, BrowserAmbe::ready);
+            if !self.ending && !ready {
                 return;
             }
             vocoder.reset();
@@ -943,7 +973,7 @@ impl Link {
         if self.last_voice.elapsed() < PACE {
             return;
         }
-        if self.ending && self.pcm.is_empty() {
+        if self.ending && empty {
             let end = self.tx.terminator(&self.call);
             let _ = self.udp.send(&end);
             self.keyed = false;
@@ -952,23 +982,24 @@ impl Link {
             self.pending = None;
             return;
         }
-        // Retain a partial burst when the microphone is late. Pad only on release.
-        let consume_pcm = self.ending || self.pcm.len() >= BURST_SAMPLES;
-        while self.ambe.len() < 27 {
-            let frame = if consume_pcm {
-                self.take_pcm()
-            } else {
-                [0; 160]
-            };
-            match vocoder.encode(&frame) {
-                Ok(word) => self.ambe.extend(word),
-                Err(_) => self.ambe.extend([0u8; 9]),
+        let word = if let Some(queue) = &mut self.browser_ambe {
+            queue.burst(self.ending)
+        } else {
+            // Retain a partial burst when the microphone is late. Pad only on release.
+            let consume_pcm = self.ending || self.pcm.len() >= BURST_SAMPLES;
+            let mut burst = [0; 27];
+            for word in burst.chunks_exact_mut(9) {
+                let frame = if consume_pcm {
+                    self.take_pcm()
+                } else {
+                    [0; 160]
+                };
+                if let Ok(encoded) = vocoder.encode(&frame) {
+                    word.copy_from_slice(&encoded);
+                }
             }
-        }
-        let mut word = [0u8; 27];
-        for slot in &mut word {
-            *slot = self.ambe.pop_front().unwrap_or(0);
-        }
+            burst
+        };
         let packet = self.tx.voice(&self.call, &word);
         let _ = self.udp.send(&packet);
         // Correct minor drift without bunching multiple bursts after a late wake-up.
@@ -1532,8 +1563,11 @@ fn parse_open(text: &str) -> Option<Open> {
                 Duration::from_secs(minutes.clamp(1, 60) * 60),
             )
         });
+    let browser_ambe = matches!(wire, Wire::Homebrew | Wire::Odtp)
+        && value["audio"].as_str() == Some(crate::browser_ambe::FORMAT);
     Some(Open {
         wire,
+        browser_ambe,
         host,
         port,
         target: value["target"].as_str().unwrap_or_default().to_owned(),

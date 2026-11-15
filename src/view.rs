@@ -1768,7 +1768,12 @@ fn firmware(state: &UseReducerHandle<State>, tr: &T) -> Html {
                 <button class="wide" disabled={busy} onclick={test}>{tr.vocoder_test}</button>
                 if busy { <p class="help">{tr.vocoder_busy}</p> }
             </section>
-            <section class="card"><p>{tr.fw_about}</p></section>
+            <section class="card">
+                <p>{tr.fw_about}</p>
+                <a class="linkish" href="dmr-vocoder-source.tar.gz" download="dmr-vocoder-source.tar.gz">
+                    {"mbelib-neo · WebAssembly · "}{if state.store.settings.language() == text::Lang::It { "Codice sorgente" } else { "Source code" }}
+                </a>
+            </section>
         </>
     }
 }

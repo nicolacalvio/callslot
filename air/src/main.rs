@@ -1,4 +1,5 @@
 mod aprs;
+mod browser_ambe;
 mod codec2;
 mod codes;
 mod dmr;

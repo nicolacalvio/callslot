@@ -220,7 +220,7 @@ texts! {
     fw_mic => "Browser audio", "Audio del browser";
     vocoder_test => "Microphone test", "Prova microfono";
     vocoder_busy => "Unavailable while a call is open", "Non disponibile con una chiamata aperta";
-    fw_about => "Callslot does not include MD-380 firmware. Voice is encoded by mbelib-neo in the bridge. This test only asks the browser for the microphone, then releases it.", "Callslot non include il firmware MD-380. La voce la codifica mbelib-neo nel bridge. Questa prova chiede solo il microfono al browser, poi lo rilascia.";
+    fw_about => "DMR uses mbelib-neo. Compatible browsers run the codec locally, with the bridge available as a fallback. This test checks microphone access.", "Il DMR usa mbelib-neo. I browser compatibili eseguono il vocoder in locale e usano il bridge come riserva. Questa prova verifica l’accesso al microfono.";
     about_title => "Desk and bridge", "Postazione e bridge";
     about_body => "Profiles, passwords and lists stay in this browser. When you connect, the bridge encodes voice with mbelib-neo and sends it with the Homebrew protocol to the master address in the profile. The hotspot password stays in memory for that session. Nothing is sent until you connect.", "Profili, password ed elenchi restano in questo browser. Quando ti colleghi, il bridge codifica la voce con mbelib-neo e la manda col protocollo Homebrew all'indirizzo del master nel profilo. La password dell'hotspot resta in memoria per quella sessione. Non parte nulla finché non ti colleghi.";
     search => "Search settings", "Cerca nelle impostazioni";

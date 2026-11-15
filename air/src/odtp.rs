@@ -6,6 +6,7 @@
 //! link-control PDU this bridge already uses for Homebrew, plus a zero
 //! CRC, which the wiki says may be omitted. Group subscription type is 7.
 
+use crate::browser_ambe::BrowserAmbe;
 use crate::session::{host_allowed, public_peer, routable};
 use crate::vocoder::Vocoder;
 use sha2::{Digest, Sha256};
@@ -65,7 +66,7 @@ pub struct Link {
     ending: bool,
     pcm: VecDeque<i16>,
     pending: Option<u8>,
-    ambe: VecDeque<u8>,
+    browser_ambe: Option<BrowserAmbe>,
     last_voice: Instant,
     last_ping: Instant,
     last_rx: Instant,
@@ -85,6 +86,7 @@ pub struct Open {
     pub password: String,
     pub dst: u32,
     pub private_call: bool,
+    pub browser_ambe: bool,
 }
 
 impl Link {
@@ -115,7 +117,7 @@ impl Link {
             ending: false,
             pcm: VecDeque::new(),
             pending: None,
-            ambe: VecDeque::new(),
+            browser_ambe: open.browser_ambe.then(BrowserAmbe::default),
             last_voice: now,
             last_ping: now,
             last_rx: now,
@@ -177,6 +179,10 @@ impl Link {
 
     pub fn push_pcm(&mut self, bytes: &[u8]) {
         if !self.keyed || self.ending {
+            return;
+        }
+        if let Some(queue) = &mut self.browser_ambe {
+            queue.push(bytes);
             return;
         }
         let mut rest = bytes;
@@ -419,6 +425,10 @@ impl Link {
             };
             self.begin_rx(0, dst, "", socket);
         }
+        if self.browser_ambe.is_some() {
+            let _ = socket.send(Message::Binary(payload[..27].to_vec()));
+            return;
+        }
         let mut pcm = Vec::with_capacity(960);
         for index in 0..3 {
             let mut word = [0u8; 9];
@@ -486,7 +496,9 @@ impl Link {
             self.keyed = true;
             self.pcm.clear();
             self.pending = None;
-            self.ambe.clear();
+            if let Some(queue) = &mut self.browser_ambe {
+                queue.clear();
+            }
             self.voice_open = false;
         } else if self.keyed {
             self.ending = true;
@@ -497,13 +509,21 @@ impl Link {
         if !self.keyed {
             return;
         }
+        let empty = self
+            .browser_ambe
+            .as_ref()
+            .map_or(self.pcm.is_empty(), BrowserAmbe::is_empty);
         if !self.voice_open {
-            if self.ending && self.pcm.is_empty() {
+            if self.ending && empty {
                 self.keyed = false;
                 self.ending = false;
                 return;
             }
-            if !self.ending && self.pcm.len() < TX_PREFILL {
+            let ready = self
+                .browser_ambe
+                .as_ref()
+                .map_or(self.pcm.len() >= TX_PREFILL, BrowserAmbe::ready);
+            if !self.ending && !ready {
                 return;
             }
             vocoder.reset();
@@ -521,7 +541,7 @@ impl Link {
         if self.last_voice.elapsed() < PACE {
             return;
         }
-        if self.ending && self.pcm.is_empty() {
+        if self.ending && empty {
             let _ = self.send_rt(VOICE_END, &[]);
             self.keyed = false;
             self.ending = false;
@@ -529,23 +549,24 @@ impl Link {
             self.pending = None;
             return;
         }
-        // Retain a partial burst when the microphone is late. Pad only on release.
-        let consume_pcm = self.ending || self.pcm.len() >= BURST_SAMPLES;
-        while self.ambe.len() < 27 {
-            let frame = if consume_pcm {
-                self.take_pcm()
-            } else {
-                [0; 160]
-            };
-            match vocoder.encode(&frame) {
-                Ok(word) => self.ambe.extend(word),
-                Err(_) => self.ambe.extend([0u8; 9]),
+        let word = if let Some(queue) = &mut self.browser_ambe {
+            queue.burst(self.ending)
+        } else {
+            // Retain a partial burst when the microphone is late. Pad only on release.
+            let consume_pcm = self.ending || self.pcm.len() >= BURST_SAMPLES;
+            let mut burst = [0; 27];
+            for word in burst.chunks_exact_mut(9) {
+                let frame = if consume_pcm {
+                    self.take_pcm()
+                } else {
+                    [0; 160]
+                };
+                if let Ok(encoded) = vocoder.encode(&frame) {
+                    word.copy_from_slice(&encoded);
+                }
             }
-        }
-        let mut word = [0u8; 27];
-        for slot in &mut word {
-            *slot = self.ambe.pop_front().unwrap_or(0);
-        }
+            burst
+        };
         let _ = self.send_rt(AUDIO, &word);
         // Correct minor drift without bunching multiple bursts after a late wake-up.
         self.last_voice = (self.last_voice + PACE).max(Instant::now() - Duration::from_millis(5));
@@ -772,8 +793,14 @@ mod tests {
 
     #[test]
     fn forwards_audio_that_arrives_without_a_caller_header() {
+        check_rx(false);
+        check_rx(true);
+    }
+
+    fn check_rx(browser_ambe: bool) {
         let master = UdpSocket::bind("127.0.0.1:0").unwrap();
         let open = Open {
+            browser_ambe,
             host: "127.0.0.1".into(),
             port: master.local_addr().unwrap().port(),
             dmr_id: 2_220_001,
@@ -809,21 +836,31 @@ mod tests {
         let rx: serde_json::Value = serde_json::from_str(&rx).unwrap();
         assert_eq!(rx["src"], 0);
         assert_eq!(rx["dst"], 93);
-        let Message::Binary(pcm) = client.read().expect("decoded PCM") else {
-            panic!("expected decoded audio");
+        let Message::Binary(payload) = client.read().expect("audio") else {
+            panic!("expected audio");
         };
-        assert_eq!(pcm.len(), 960);
-        assert!(pcm.iter().any(|&byte| byte != 0));
+        if browser_ambe {
+            assert_eq!(payload, audio);
+        } else {
+            assert_eq!(payload.len(), 960);
+            assert!(payload.iter().any(|&byte| byte != 0));
+        }
     }
 
     #[test]
     fn ptt_release_sends_queued_audio_before_the_terminator() {
+        check_ptt_release(false);
+        check_ptt_release(true);
+    }
+
+    fn check_ptt_release(browser_ambe: bool) {
         let master = UdpSocket::bind("127.0.0.1:0").unwrap();
         master
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let addr = master.local_addr().unwrap();
         let open = Open {
+            browser_ambe,
             host: addr.ip().to_string(),
             port: addr.port(),
             dmr_id: 2_220_001,
@@ -839,7 +876,13 @@ mod tests {
         let n = master.recv(&mut bytes).unwrap();
         assert_eq!(parse_frame(&bytes[..n]).unwrap().kind, KEEPALIVE);
         let vocoder = Vocoder::load().unwrap();
-        link.push_pcm(&[1; 1280]);
+        if browser_ambe {
+            for value in 1..=4 {
+                link.push_pcm(&[value; 9]);
+            }
+        } else {
+            link.push_pcm(&[1; 1280]);
+        }
         link.last_voice = Instant::now() - PACE;
         link.pace(&vocoder);
         master.set_nonblocking(true).unwrap();
@@ -857,7 +900,11 @@ mod tests {
         link.last_voice = Instant::now() - PACE * 3;
         link.pace(&vocoder);
         let n = master.recv(&mut bytes).unwrap();
-        assert_eq!(parse_frame(&bytes[..n]).unwrap().kind, AUDIO);
+        let frame = parse_frame(&bytes[..n]).unwrap();
+        assert_eq!(frame.kind, AUDIO);
+        if browser_ambe {
+            assert_eq!(frame.payload, [[1; 9], [2; 9], [3; 9]].concat());
+        }
         link.pace(&vocoder);
         master.set_nonblocking(true).unwrap();
         assert_eq!(
@@ -869,7 +916,11 @@ mod tests {
             link.last_voice = Instant::now() - PACE;
             link.pace(&vocoder);
             let n = master.recv(&mut bytes).unwrap();
-            assert_eq!(parse_frame(&bytes[..n]).unwrap().kind, kind);
+            let frame = parse_frame(&bytes[..n]).unwrap();
+            assert_eq!(frame.kind, kind);
+            if browser_ambe && kind == AUDIO {
+                assert_eq!(&frame.payload[..9], &[4; 9]);
+            }
         }
         assert!(!link.keyed);
     }
